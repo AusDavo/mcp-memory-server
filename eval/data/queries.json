@@ -1,0 +1,327 @@
+[
+ {
+  "q": "why did the nightly backups quietly stop working for almost three weeks?",
+  "kind": "paraphrase",
+  "target": "bk_stopped"
+ },
+ {
+  "q": "what did I change so a failed backup can't go unnoticed again?",
+  "kind": "paraphrase",
+  "target": "bk_stopped_fix"
+ },
+ {
+  "q": "when did I last practise restoring from backup and how long did it take?",
+  "kind": "paraphrase",
+  "target": "bk_restore_test"
+ },
+ {
+  "q": "how much does keeping backups off-site cost each month?",
+  "kind": "paraphrase",
+  "target": "bk_offsite_cost"
+ },
+ {
+  "q": "which drive in the NAS was failing and when was it replaced?",
+  "kind": "paraphrase",
+  "target": "bk_nas_disk"
+ },
+ {
+  "q": "how is the shop's product list and customer data backed up?",
+  "kind": "paraphrase",
+  "target": "bk_shop_pos_export"
+ },
+ {
+  "q": "why did the backup repository keep growing even after pruning?",
+  "kind": "paraphrase",
+  "target": "bk_borg_compact"
+ },
+ {
+  "q": "what took the internet down at home that February evening?",
+  "kind": "paraphrase",
+  "target": "dns_outage"
+ },
+ {
+  "q": "how did I make home name resolution survive a dead Raspberry Pi?",
+  "kind": "paraphrase",
+  "target": "dns_outage_fix"
+ },
+ {
+  "q": "which networks at home are allowed to talk to which?",
+  "kind": "paraphrase",
+  "target": "net_vlans"
+ },
+ {
+  "q": "why shouldn't the shop router be updated while the shop is open?",
+  "kind": "paraphrase",
+  "target": "net_router_fw"
+ },
+ {
+  "q": "why were big uploads from the shop hanging while small ones worked?",
+  "kind": "paraphrase",
+  "target": "net_mtu"
+ },
+ {
+  "q": "what closes the garage if someone forgets it at night?",
+  "kind": "paraphrase",
+  "target": "ha_garage"
+ },
+ {
+  "q": "when does the water heater run during the day?",
+  "kind": "paraphrase",
+  "target": "ha_hotwater"
+ },
+ {
+  "q": "why did the tank go cold after a smart home update in June?",
+  "kind": "paraphrase",
+  "target": "ha_upgrade_break"
+ },
+ {
+  "q": "how did I fix the poor range of the wireless sensor network?",
+  "kind": "paraphrase",
+  "target": "ha_zigbee"
+ },
+ {
+  "q": "what happens with the children's bedroom lights in the evening?",
+  "kind": "paraphrase",
+  "target": "ha_kids_lights"
+ },
+ {
+  "q": "how do I upgrade the file sync server across two major versions?",
+  "kind": "paraphrase",
+  "target": "nc_upgrade_28"
+ },
+ {
+  "q": "why weren't the cloud server's scheduled tasks running?",
+  "kind": "paraphrase",
+  "target": "nc_cron"
+ },
+ {
+  "q": "which database version are we staying on for the document archive, and why?",
+  "kind": "paraphrase",
+  "target": "pl_postgres_pin"
+ },
+ {
+  "q": "how do credit notes from the parts supplier get sorted?",
+  "kind": "paraphrase",
+  "target": "pl_invoice_rule"
+ },
+ {
+  "q": "how does the media server use the graphics chip for video?",
+  "kind": "paraphrase",
+  "target": "jf_transcode"
+ },
+ {
+  "q": "what do I need besides the dump to bring back the code host on new hardware?",
+  "kind": "paraphrase",
+  "target": "gitea_backup"
+ },
+ {
+  "q": "why did the shop computer's alerts go off every night?",
+  "kind": "paraphrase",
+  "target": "mon_false_alerts"
+ },
+ {
+  "q": "how hot does the home server get and what brought it down?",
+  "kind": "paraphrase",
+  "target": "mon_temps"
+ },
+ {
+  "q": "what happens at the counter if the internet goes down?",
+  "kind": "paraphrase",
+  "target": "shop_pos"
+ },
+ {
+  "q": "why does the receipt paper keep jamming?",
+  "kind": "paraphrase",
+  "target": "shop_printer_paper"
+ },
+ {
+  "q": "why did the website sell bikes that were already sold in store?",
+  "kind": "paraphrase",
+  "target": "shop_stock_sync_bug"
+ },
+ {
+  "q": "how did I stop the order emails going to junk?",
+  "kind": "paraphrase",
+  "target": "shop_order_emails"
+ },
+ {
+  "q": "what's the process when an employee leaves the shop?",
+  "kind": "paraphrase",
+  "target": "shop_staff_accounts"
+ },
+ {
+  "q": "why couldn't customers pay by card for a few minutes one Saturday in April?",
+  "kind": "paraphrase",
+  "target": "shop_eftpos_outage"
+ },
+ {
+  "q": "what are the rules for charging electric bike batteries in the workshop?",
+  "kind": "paraphrase",
+  "target": "shop_ebike_battery"
+ },
+ {
+  "q": "why didn't we use the supplier's live stock lookup on the site?",
+  "kind": "paraphrase",
+  "target": "shop_wholesaler_api"
+ },
+ {
+  "q": "why don't I run a container orchestrator at home?",
+  "kind": "paraphrase",
+  "target": "dec_no_k8s"
+ },
+ {
+  "q": "what should I keep on-site at the shop versus hosted?",
+  "kind": "paraphrase",
+  "target": "dec_shop_cloud"
+ },
+ {
+  "q": "when is the car due for its next service and what did the mechanic flag?",
+  "kind": "paraphrase",
+  "target": "car_service"
+ },
+ {
+  "q": "what lentil recipe do the kids like?",
+  "kind": "paraphrase",
+  "target": "recipe_dal"
+ },
+ {
+  "q": "how much did the power bill drop after changing the water heating?",
+  "kind": "paraphrase",
+  "target": "power_bill"
+ },
+ {
+  "q": "what's the order to bring services back after rebuilding the home server?",
+  "kind": "paraphrase",
+  "target": "long_restore_runbook"
+ },
+ {
+  "q": "what went wrong across home and shop IT last year?",
+  "kind": "paraphrase",
+  "target": "long_year_review"
+ },
+ {
+  "q": "did we ever switch the stock sync to the POS company's own integration?",
+  "kind": "paraphrase",
+  "target": "shop_sync_plan_done"
+ },
+ {
+  "q": "did the document archive end up moving to the newer database?",
+  "kind": "paraphrase",
+  "target": "pl_pg17_done"
+ },
+ {
+  "q": "what was the water heater schedule before the solar change?",
+  "kind": "paraphrase",
+  "target": "ha_tariff_old"
+ },
+ {
+  "q": "why did the phone app fail to reach the smart home server on the home Wi-Fi?",
+  "kind": "paraphrase",
+  "target": "err_dns_rebind"
+ },
+ {
+  "q": "why did checkout fail during the post-Christmas sale?",
+  "kind": "paraphrase",
+  "target": "err_woo_429"
+ },
+ {
+  "q": "BORG_PASSCOMMAND",
+  "kind": "identifier",
+  "target": "bk_stopped"
+ },
+ {
+  "q": "PHP_MEMORY_LIMIT nextcloud",
+  "kind": "identifier",
+  "target": "nc_php_memory"
+ },
+ {
+  "q": "paperless-redis OOM",
+  "kind": "identifier",
+  "target": "pl_redis_oom"
+ },
+ {
+  "q": "ha-garage-door-close automation",
+  "kind": "identifier",
+  "target": "ha_garage"
+ },
+ {
+  "q": "NET::ERR_CERT_DATE_INVALID grafana",
+  "kind": "identifier",
+  "target": "err_cert"
+ },
+ {
+  "q": "scanner error 0x80070005",
+  "kind": "identifier",
+  "target": "err_smb"
+ },
+ {
+  "q": "sdb3 read-only",
+  "kind": "identifier",
+  "target": "err_disk_sdb"
+ },
+ {
+  "q": "exit code 137 jellyfin",
+  "kind": "identifier",
+  "target": "err_oom_jellyfin"
+ },
+ {
+  "q": "ERR_NAME_NOT_RESOLVED ha.home.arpa",
+  "kind": "identifier",
+  "target": "err_dns_rebind"
+ },
+ {
+  "q": "198.51.100.40",
+  "kind": "identifier",
+  "target": "shop_printer"
+ },
+ {
+  "q": "DiskWillFillIn24h",
+  "kind": "identifier",
+  "target": "mon_disk_alert"
+ },
+ {
+  "q": "renderD128",
+  "kind": "identifier",
+  "target": "jf_transcode"
+ },
+ {
+  "q": "pos-sync.northgate-cycles.example",
+  "kind": "identifier",
+  "target": "dns_split"
+ },
+ {
+  "q": "51820/udp",
+  "kind": "identifier",
+  "target": "net_wireguard"
+ },
+ {
+  "q": "zigbee2mqtt coordinator USB",
+  "kind": "identifier",
+  "target": "ha_zigbee"
+ },
+ {
+  "q": "app.ini SECRET_KEY",
+  "kind": "identifier",
+  "target": "gitea_backup"
+ },
+ {
+  "q": "maxmemory-policy",
+  "kind": "identifier",
+  "target": "pl_redis_oom"
+ },
+ {
+  "q": "PHP_UPLOAD_LIMIT",
+  "kind": "identifier",
+  "target": "nc_php_memory"
+ },
+ {
+  "q": "borg break-lock",
+  "kind": "identifier",
+  "target": "err_borg_lock"
+ },
+ {
+  "q": "192.0.2.53",
+  "kind": "identifier",
+  "target": "dns_setup"
+ }
+]
