@@ -243,6 +243,10 @@ Some MCP clients (including Claude Code) double-serialise structured parameters 
 
 The server container needs to be on your reverse proxy's Docker network so the proxy can reach it. The database container should stay on the default (internal) network only. If both containers share a network with other stacks, use explicit `container_name` values and reference those in `DATABASE_URL` to avoid DNS collisions with common service names like `db`.
 
+## Evaluation
+
+[`eval/`](eval/) is a retrieval eval: 65 questions over an invented 114-note corpus, run against `search_memory` at any git commit in a throwaway Postgres. It reproduces the hybrid-search regression from `514d403` (paraphrase MRR@10 0.863 to 0.743) and shows the fix restoring it. See [eval/README.md](eval/README.md).
+
 ## Credit
 
 Inspired by [Nate B Jones](https://www.youtube.com/@NateBJones) and his [Open Brain guide](https://natesnewsletter.substack.com/p/every-ai-you-use-forgets-you-heres). His approach uses Supabase and OpenRouter — managed services that are faster to set up. This project takes the same concept and makes it fully self-hosted.
