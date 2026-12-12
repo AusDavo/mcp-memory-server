@@ -51,6 +51,7 @@ Phone/browser ──HTTPS───────┘                  ▼
 ### Prerequisites
 
 - Docker and Docker Compose
+- pgvector 0.8 or newer. A current `pgvector/pgvector:pg17` image (the one in `docker-compose.yml`) ships it; pull it again if yours is old. A data volume created under an older pgvector keeps the old extension version until you run `ALTER EXTENSION vector UPDATE;` in the database (check with `SELECT extversion FROM pg_extension WHERE extname = 'vector';`). `search_memory` and `find_related` use iterative index scans, which need 0.8.
 - An OpenAI API key, unless you use local embeddings (Ollama) and client-supplied metadata
 - A reverse proxy that handles TLS (e.g. Caddy, Nginx, Traefik)
 

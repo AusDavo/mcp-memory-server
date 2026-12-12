@@ -859,65 +859,73 @@ async def search_memory(
             f"id IN (SELECT id FROM vec WHERE rank <= {ALL_TERMS_GATE})",
         ]
     )
-    rows = await db.fetch(
-        f"""
-        WITH kw_query AS (
-            SELECT plainto_tsquery('english', $3) AS q
-        ),
-        vec AS (
-            SELECT id, ROW_NUMBER() OVER (ORDER BY embedding <=> $1::vector) AS rank
-            FROM memories
-            {where_clause}
-            ORDER BY embedding <=> $1::vector
-            LIMIT $4
-        ),
-        kw_ident AS (
-            SELECT id, ts_rank_cd(to_tsvector('english', content), (SELECT q FROM kw_query), 1) AS fts_score,
-                   ROW_NUMBER() OVER (
-                       ORDER BY ts_rank_cd(to_tsvector('english', content), (SELECT q FROM kw_query), 1) DESC,
-                                embedding <=> $1::vector
-                   ) AS rank
-            FROM memories
-            {ident_where} AND cardinality(${param_idx}::text[]) > 0
-            ORDER BY rank
-            LIMIT $4
-        ),
-        kw_all AS (
-            SELECT id, ts_rank_cd(to_tsvector('english', content), (SELECT q FROM kw_query), 1) AS fts_score,
-                   ROW_NUMBER() OVER (
-                       ORDER BY ts_rank_cd(to_tsvector('english', content), (SELECT q FROM kw_query), 1) DESC,
-                                embedding <=> $1::vector
-                   ) AS rank
-            FROM memories
-            {keyword_where}
-            ORDER BY rank
-            LIMIT $4
-        ),
-        kw AS (
-            SELECT id, fts_score, rank, 2.0 AS weight, 'identifier' AS mode FROM kw_ident
-            UNION ALL
-            SELECT id, fts_score, rank, 1.0, 'all_terms' FROM kw_all
-            WHERE NOT EXISTS (SELECT 1 FROM kw_ident)
-        ),
-        fused AS (
-            SELECT COALESCE(vec.id, kw.id) AS id,
-                   vec.rank AS vector_rank,
-                   kw.rank AS keyword_rank,
-                   kw.mode AS keyword_mode,
-                   COALESCE(kw.fts_score, 0) AS fts_score,
-                   COALESCE(1.0 / ({RRF_K} + vec.rank), 0)
-                     + COALESCE(kw.weight / ({RRF_K} + kw.rank), 0) AS score
-            FROM vec FULL OUTER JOIN kw ON vec.id = kw.id
+    # Once the planner answers the vec CTE from the HNSW index, the tag and
+    # source filters run after the index scan, which stops at about
+    # hnsw.ef_search (default 40) rows. A selective filter then leaves fewer
+    # than `limit` results, and with no filter the list is capped at 40 while
+    # `candidates` asks for up to 200. Iterative scan (pgvector >= 0.8) keeps
+    # the index returning rows, in distance order, until the LIMIT is met.
+    async with db.acquire() as conn, conn.transaction():
+        await conn.execute("SET LOCAL hnsw.iterative_scan = strict_order")
+        rows = await conn.fetch(
+            f"""
+            WITH kw_query AS (
+                SELECT plainto_tsquery('english', $3) AS q
+            ),
+            vec AS (
+                SELECT id, ROW_NUMBER() OVER (ORDER BY embedding <=> $1::vector) AS rank
+                FROM memories
+                {where_clause}
+                ORDER BY embedding <=> $1::vector
+                LIMIT $4
+            ),
+            kw_ident AS (
+                SELECT id, ts_rank_cd(to_tsvector('english', content), (SELECT q FROM kw_query), 1) AS fts_score,
+                       ROW_NUMBER() OVER (
+                           ORDER BY ts_rank_cd(to_tsvector('english', content), (SELECT q FROM kw_query), 1) DESC,
+                                    embedding <=> $1::vector
+                       ) AS rank
+                FROM memories
+                {ident_where} AND cardinality(${param_idx}::text[]) > 0
+                ORDER BY rank
+                LIMIT $4
+            ),
+            kw_all AS (
+                SELECT id, ts_rank_cd(to_tsvector('english', content), (SELECT q FROM kw_query), 1) AS fts_score,
+                       ROW_NUMBER() OVER (
+                           ORDER BY ts_rank_cd(to_tsvector('english', content), (SELECT q FROM kw_query), 1) DESC,
+                                    embedding <=> $1::vector
+                       ) AS rank
+                FROM memories
+                {keyword_where}
+                ORDER BY rank
+                LIMIT $4
+            ),
+            kw AS (
+                SELECT id, fts_score, rank, 2.0 AS weight, 'identifier' AS mode FROM kw_ident
+                UNION ALL
+                SELECT id, fts_score, rank, 1.0, 'all_terms' FROM kw_all
+                WHERE NOT EXISTS (SELECT 1 FROM kw_ident)
+            ),
+            fused AS (
+                SELECT COALESCE(vec.id, kw.id) AS id,
+                       vec.rank AS vector_rank,
+                       kw.rank AS keyword_rank,
+                       kw.mode AS keyword_mode,
+                       COALESCE(kw.fts_score, 0) AS fts_score,
+                       COALESCE(1.0 / ({RRF_K} + vec.rank), 0)
+                         + COALESCE(kw.weight / ({RRF_K} + kw.rank), 0) AS score
+                FROM vec FULL OUTER JOIN kw ON vec.id = kw.id
+            )
+            SELECT m.id, m.content, m.source, m.tags, m.metadata, m.created_at,
+                   1 - (m.embedding <=> $1::vector) AS vector_score,
+                   f.fts_score, f.vector_rank, f.keyword_rank, f.keyword_mode, f.score
+            FROM fused f JOIN memories m ON m.id = f.id
+            ORDER BY f.score DESC, vector_score DESC
+            LIMIT $2
+            """,
+            *params,
         )
-        SELECT m.id, m.content, m.source, m.tags, m.metadata, m.created_at,
-               1 - (m.embedding <=> $1::vector) AS vector_score,
-               f.fts_score, f.vector_rank, f.keyword_rank, f.keyword_mode, f.score
-        FROM fused f JOIN memories m ON m.id = f.id
-        ORDER BY f.score DESC, vector_score DESC
-        LIMIT $2
-        """,
-        *params,
-    )
 
     results = [
         {
