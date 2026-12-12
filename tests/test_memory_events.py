@@ -376,7 +376,9 @@ async def main(port):
     evs = await events_since(s0)
     check("17a unresolve of a resolved index writes one event",
           res["status"] == "updated" and one(evs, "unresolve", r)
-          and evs[0]["after"]["metadata"]["ai"]["resolved_indices"] == [], str(evs))
+          and evs[0]["after"]["metadata"]["ai"]["resolved_indices"] == []
+          and "resolutions" in evs[0]["before"]["metadata"]["ai"]
+          and "resolutions" not in evs[0]["after"]["metadata"]["ai"], str(evs))
     s0, row0 = await max_seq(), await raw_row(r)
     res = json.loads(await unresolve(r, [2]))
     check("17b unresolve of an index that is not resolved: no event, row untouched",
