@@ -1395,6 +1395,150 @@ async def weekly_review(
     return json.dumps(result, cls=MemoryEncoder)
 
 
+OPEN_ITEMS_DEFAULT_LIMIT, OPEN_ITEMS_MAX_LIMIT = 50, 200
+# The resolved list is a recent-activity view, so it has its own small cap.
+# The reply is built with ensure_ascii=False, so the largest reply (200 open + 15
+# resolved, items at the 300 char cap) stays under the ~100k char client cap.
+OPEN_ITEMS_RESOLVED_MAX = 15
+
+
+def _resolution_time(note: object, updated_at: datetime) -> tuple[datetime, bool]:
+    """When an item was resolved, and whether that time is approximate.
+
+    A resolution note carries its own time. An item resolved without a note
+    has none, so the memory's updated_at stands in for it.
+    """
+    at = note.get("at") if isinstance(note, dict) else None
+    if isinstance(at, str):
+        try:
+            when = datetime.fromisoformat(at)
+            return (when if when.tzinfo else when.replace(tzinfo=timezone.utc)), False
+        except ValueError:
+            pass
+    return updated_at, True
+
+
+@mcp.tool()
+async def open_action_items(
+    limit: int = OPEN_ITEMS_DEFAULT_LIMIT,
+    tags: TagList = None,
+    source: str | None = None,
+    order: str = "oldest",
+    include_resolved: bool = False,
+    resolved_days: int = 7,
+) -> str:
+    """
+    List unresolved action items of any age. weekly_review only covers memories
+    created inside its window; this covers the whole store.
+
+    Items are returned as {memory_id, index, date, text}, ready to pass to
+    resolve_action_items. date is the day the memory was created.
+
+    Args:
+        limit: Maximum items to return (default 50, max 200). Counts items, not memories.
+        tags: Optional tag filter. Only memories with ALL of these tags.
+        source: Optional source filter (e.g. 'claude-code').
+        order: 'oldest' (default) or 'newest', by the memory's creation time.
+        include_resolved: If True, also return items resolved in the last
+                          resolved_days days, in a separate 'resolved' list.
+        resolved_days: Window for include_resolved (default 7, max 36500).
+                       The resolved list is capped at min(limit, 15) items.
+
+    Returns:
+        items, count, total_open and truncated. With include_resolved, also
+        resolved (most recent first), each with 'at' and any reason or
+        evidence_id. An item resolved without a note has no recorded time, so
+        'at' is the memory's last update and the item carries approximate: true.
+    """
+    order = (order or "oldest").strip().lower()
+    if order not in ("oldest", "newest"):
+        return json.dumps({"status": "error", "error": "order must be 'oldest' or 'newest'"})
+    limit = max(1, min(limit, OPEN_ITEMS_MAX_LIMIT))
+    resolved_days = max(1, min(resolved_days, 36500))
+    resolved_limit = min(limit, OPEN_ITEMS_RESOLVED_MAX)
+
+    conditions = [
+        "CASE WHEN jsonb_typeof(metadata->'ai'->'action_items') = 'array' "
+        "THEN jsonb_array_length(metadata->'ai'->'action_items') > 0 "
+        "ELSE false END"
+    ]
+    params: list = []
+    if tags:
+        params.append([t.lower().strip() for t in tags])
+        conditions.append(f"tags @> ${len(params)}::text[]")
+    if source:
+        params.append(source)
+        conditions.append(f"source = ${len(params)}")
+    direction = {"oldest": "ASC", "newest": "DESC"}[order]
+
+    db = await get_pool()
+    rows = await db.fetch(
+        f"""
+        SELECT id, metadata, created_at, updated_at
+        FROM memories
+        WHERE {' AND '.join(conditions)}
+        ORDER BY created_at {direction}, id {direction}
+        """,
+        *params,
+    )
+
+    cutoff = datetime.now(timezone.utc) - timedelta(days=resolved_days)
+    open_list: list[dict] = []
+    resolved_list: list[tuple[datetime, dict]] = []
+
+    for row in rows:
+        meta = json.loads(row["metadata"]) if row["metadata"] else {}
+        ai = meta.get("ai") if isinstance(meta, dict) else None
+        if not isinstance(ai, dict):
+            continue
+        items = ai.get("action_items")
+        if not isinstance(items, list):
+            continue
+        raw_resolved = ai.get("resolved_indices")
+        resolved_set = (
+            {i for i in raw_resolved if isinstance(i, int)}
+            if isinstance(raw_resolved, list) else set()
+        )
+        resolutions = ai.get("resolutions")
+        if not isinstance(resolutions, dict):
+            resolutions = {}
+        date = row["created_at"].strftime("%Y-%m-%d")
+        for idx, text in enumerate(items):
+            record = {"memory_id": str(row["id"]), "index": idx, "date": date, "text": text}
+            if idx not in resolved_set:
+                open_list.append(record)
+            elif include_resolved:
+                note = resolutions.get(str(idx))
+                when, approx = _resolution_time(note, row["updated_at"])
+                if when < cutoff:
+                    continue
+                record["resolved"] = True
+                if isinstance(note, dict):
+                    record.update(note)
+                if approx:
+                    record["at"] = row["updated_at"].isoformat(timespec="seconds")
+                    record["approximate"] = True
+                resolved_list.append((when, record))
+
+    result: dict = {
+        "items": open_list[:limit],
+        "count": min(len(open_list), limit),
+        "total_open": len(open_list),
+        "truncated": len(open_list) > limit,
+        "order": order,
+    }
+    if include_resolved:
+        resolved_list.sort(key=lambda p: p[0], reverse=True)
+        result.update({
+            "resolved": [r for _, r in resolved_list[:resolved_limit]],
+            "resolved_count": min(len(resolved_list), resolved_limit),
+            "total_resolved": len(resolved_list),
+            "resolved_truncated": len(resolved_list) > resolved_limit,
+            "resolved_days": resolved_days,
+        })
+    return json.dumps(result, cls=MemoryEncoder, ensure_ascii=False)
+
+
 @mcp.tool()
 async def memory_stats() -> str:
     """
