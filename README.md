@@ -35,6 +35,7 @@ Phone/browser ──HTTPS───────┘                  ▼
 | `update_memory` | Update content, tags, metadata, `action_items` or `memory_type` on an existing memory. Re-embeds automatically if content changes. |
 | `find_related` | Find clusters of semantically similar memories — candidates for consolidation. Checks each memory's nearest neighbours via the HNSW index, then union-find clusters the pairs. |
 | `weekly_review` | Summarize the last N days: grouped by date, type/tag distribution, open action items. Pass `include_resolved=true` to also see resolved items. |
+| `open_action_items` | List unresolved action items of any age, oldest first (or `order="newest"`). Optional `tags`, `source` and `limit`. Pass `include_resolved=true` to also see items resolved in the last `resolved_days` days (default 7), with their reasons. |
 | `resolve_action_items` | Mark action items on a memory as done (by 0-based index into `metadata.ai.action_items`). Persists to `metadata.ai.resolved_indices`; an optional `reason` and `evidence_id` are kept per item in `metadata.ai.resolutions`. |
 | `unresolve_action_items` | Reverse a previous `resolve_action_items` call — remove indices from the resolved list. |
 | `memory_stats` | Aggregate dashboard: totals, sources, top tags, 30-day activity |
@@ -191,13 +192,15 @@ The old vectors stay in `embedding_openai`. To roll back: stop the server, renam
 
 ## Metadata
 
-Metadata lives under `metadata.ai`, separate from user-supplied metadata. `resolve_action_items`, `unresolve_action_items` and `weekly_review` read it.
+Metadata lives under `metadata.ai`, separate from user-supplied metadata. `resolve_action_items`, `unresolve_action_items`, `weekly_review` and `open_action_items` read it.
 
 **Client-supplied (recommended).** The calling model passes `action_items` (concrete follow-ups the user still has to do; most memories have none) and optionally `memory_type` (`observation`, `task`, `decision`, `idea`, `reference`, `person_note`, `meeting`) to `store_memory`, `store_memories` or `update_memory`. The convention reaches clients through the tool descriptions and server instructions, so no per-client setup is needed. These are stored with `extracted_by: "client"`. The caller has the conversation's context, so it can tell a real to-do from a plan it's only describing, and the text goes to no one new.
 
 **Server-side extraction (fallback).** If the client passes neither field and `OPENAI_API_KEY` is set, GPT-4o-mini extracts the type, 1–3 topic tags (merged into `tags`), entities and action items. It's skipped for near-duplicates and never blocks storage. Leave `OPENAI_API_KEY` unset to turn it off.
 
 Replacing a memory's `action_items` through `update_memory` resets which of them are resolved.
+
+An item resolved without a `reason` or `evidence_id` has no recorded time, so `open_action_items` shows the memory's last update for it and marks it `approximate`.
 
 ## Authentication
 
@@ -229,11 +232,12 @@ Two optional variables narrow what a scoped key can do, keyed by the same `<NAME
 ```
 
 - With `MCP_KEY_TOOLS_<NAME>` set, the key lists and calls only those tools. Any other call fails before it reaches the database. `/webhook/capture` is refused unless `store_memory` is in the list.
-- `MCP_KEY_TAGS_<NAME>` is merged into every search's `tags` filter (which matches memories carrying all of them), so the key can't see memories outside the tag. It needs `MCP_KEY_TOOLS_<NAME>: search_memory` and nothing else. No other tool filters every read by tag. Stores can't be listed either: their duplicate check and `related_earlier` search the whole table and return previews, which would show memories outside the tag.
+- A key with `MCP_KEY_TOOLS_<NAME>` does not get `open_action_items` until it is added to that list.
+- `MCP_KEY_TAGS_<NAME>` is merged into every search's `tags` filter (which matches memories carrying all of them), so the key can't see memories outside the tag. It needs `MCP_KEY_TOOLS_<NAME>: search_memory` and nothing else. No other tool filters every read by tag. `open_action_items` takes a `tags` filter but is not in the tag-scoped set, so a tag-limited key can't list it. Stores can't be listed either: their duplicate check and `related_earlier` search the whole table and return previews, which would show memories outside the tag.
 - The server refuses to start if a limit variable matches no `MCP_API_KEY_<NAME>` (names are upper case), or if a tool name isn't registered. A typo can't leave a key with more access than intended.
 - A key with neither variable keeps every tool, as before.
 
-For a search-only key for an agent you don't fully trust, set `MCP_KEY_TOOLS_<NAME>: search_memory`, with a tag if it should see only part of the store. A key without a tag limit can also be given `store_memory` to add notes without changing or deleting anything. Its writes carry `source="<name>"`, so they're easy to find and remove, but its store replies can show previews of any memory.
+For a search-only key for an agent you don't fully trust, set `MCP_KEY_TOOLS_<NAME>: search_memory`, with a tag if it should see only part of the store. A key without a tag limit can also be given `open_action_items`, which only reads, or `store_memory` to add notes without changing or deleting anything. Its writes carry `source="<name>"`, so they're easy to find and remove, but its store replies can show previews of any memory.
 
 ## MCP client compatibility
 
