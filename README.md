@@ -157,6 +157,48 @@ KUMA_PUSH_URL="https://<your-kuma>/api/push/<token>?status=up&msg=OK"
 
 If the backup ever fails to run or complete, no heartbeat arrives and Kuma alerts via its own notification channels. If `.backup-env` is absent, no heartbeat is sent and backups still work.
 
+## Event history
+
+Every store, update, delete, resolve and unresolve made through a tool or the webhook writes one row to `memory_events`, in the same transaction as the change. Columns: `id`, `seq` (the order), `memory_id`, `at`, `op` (`store`, `update`, `delete`, `resolve` or `unresolve`), `actor`, `before` and `after`. `before` and `after` hold the row without its embedding (id, content, source, tags, metadata, created_at, updated_at, embedding_model). `before` is null for a store and `after` is null for a delete. There is no foreign key to `memories`, so events outlive a delete.
+
+`actor` is the name of the API key that made the call: `primary` for `MCP_API_KEY`, or the lowercase `<NAME>` for `MCP_API_KEY_<NAME>`. It never comes from client input. `PRIMARY` and `BACKFILL` cannot be used as scoped key names, and the server refuses to start if one is.
+
+Not logged: SQL run directly against the database (migrations, `backfill_embeddings.py`, anything by hand), and calls that change nothing. A call that changes nothing also leaves the row as it was, including `updated_at`.
+
+The table is append-only: triggers raise on UPDATE, DELETE and TRUNCATE. They guard against accidents and bugs. The database owner, which is the role the server connects as, can still disable them.
+
+There is no tool to read the log yet. Query it directly:
+
+```sql
+SELECT seq, at, op, actor FROM memory_events WHERE memory_id = '<memory-uuid>' ORDER BY seq;
+```
+
+**Existing stores.** Take a backup first (`backup.sh` or a `pg_dump`), then run the migration before starting this version. The server refuses to start until the table exists.
+
+```bash
+docker exec -i mcp-memory-db psql -U memory memory -v ON_ERROR_STOP=1 \
+  < migrations/003-memory-events.sql
+```
+
+It backfills one `store` event per memory (`at` is the memory's `created_at`, actor `backfill`) and is safe to rerun. The old version does not log, so for a complete log stop the server, run the migration, then start the new version. A rerun adds a backfill event for any memory that still has none. New stores get the table from `init.sql`.
+
+**Retention and purge.** Deleted and edited text stays in `memory_events` and in backups. To remove a memory's text for good, delete it with `delete_memory`, then run this as the database owner:
+
+```sql
+BEGIN;
+ALTER TABLE memory_events DISABLE TRIGGER memory_events_no_update_delete;
+UPDATE memory_events
+SET before = CASE WHEN before IS NULL THEN NULL
+                  ELSE jsonb_build_object('id', memory_id, 'purged_at', now()) END,
+    after  = CASE WHEN after IS NULL THEN NULL
+                  ELSE jsonb_build_object('id', memory_id, 'purged_at', now()) END
+WHERE memory_id = '<memory-uuid>';
+ALTER TABLE memory_events ENABLE TRIGGER memory_events_no_update_delete;
+COMMIT;
+```
+
+The event rows stay (when, what kind, which key). Only the text goes. Run against a memory that still exists, it blanks that memory's history and leaves the memory itself alone. It runs in one transaction, so the trigger is never off for anyone else. Existing backups still hold the text until they age out.
+
 ## Local embeddings (Ollama)
 
 Embeddings can run on your own hardware with [Ollama](https://ollama.com), so memory text never leaves your network for embedding. (Leave `OPENAI_API_KEY` unset as well and nothing goes to OpenAI: clients supply action items themselves, see [Metadata](#metadata).)
