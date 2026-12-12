@@ -94,6 +94,11 @@ if _primary_key:
 for key, value in os.environ.items():
     if key.startswith("MCP_API_KEY_") and value:
         source_name = key.removeprefix("MCP_API_KEY_").lower()
+        if source_name in ("primary", "backfill"):
+            raise RuntimeError(
+                f"{key}: the name {source_name.upper()} is reserved for the "
+                "event log (actors 'primary' and 'backfill')"
+            )
         TOKEN_SOURCE_MAP[value] = source_name
 
 logger.info(
@@ -329,10 +334,13 @@ async def check_embedding_config() -> None:
     silently: searches still return results, just meaningless ones. Two checks:
     the probe vector's length must equal the column's vector(N), and no row
     may carry a different embedding_model. If the embedder is unreachable the
-    check is skipped (logged) so the server can still serve reads.
+    check is skipped (logged) so the server can still serve reads. It also
+    refuses to start if the memory_events table is missing.
     """
     conn = await asyncpg.connect(DATABASE_URL)
     try:
+        if await conn.fetchval("SELECT to_regclass('memory_events')") is None:
+            raise SystemExit("memory_events is missing: run migrations/003-memory-events.sql")
         dims = await conn.fetchval(
             "SELECT atttypmod FROM pg_attribute "
             "WHERE attrelid = 'memories'::regclass AND attname = 'embedding'"
@@ -535,6 +543,24 @@ def _apply_client_ai(meta: dict, client_ai: dict) -> None:
     meta["ai"] = ai
 
 
+# The row as recorded in memory_events: everything except the embedding.
+# migrations/003-memory-events.sql repeats this list for the backfill.
+_SNAPSHOT_SQL = (
+    "jsonb_build_object('id', id, 'content', content, 'source', source, "
+    "'tags', to_jsonb(tags), 'metadata', metadata, 'created_at', created_at, "
+    "'updated_at', updated_at, 'embedding_model', embedding_model)"
+)
+
+
+async def _record_event(conn, memory_id, op: str, before: str | None, after: str | None) -> None:
+    """Append one event. Call inside the transaction that makes the change."""
+    await conn.execute(
+        "INSERT INTO memory_events (memory_id, op, actor, before, after) "
+        "VALUES ($1, $2, $3, $4::jsonb, $5::jsonb)",
+        memory_id, op, auth_source_override.get() or "primary", before, after,
+    )
+
+
 async def _store_memory_impl(
     content: str,
     source: str = "manual",
@@ -597,19 +623,21 @@ async def _store_memory_impl(
         metadata["ai"] = ai_metadata
     _embedding_meta(metadata, truncated)
 
-    row = await db.fetchrow(
-        """
-        INSERT INTO memories (content, embedding, embedding_model, source, tags, metadata)
-        VALUES ($1, $2::vector, $3, $4, $5, $6::jsonb)
-        RETURNING id, created_at
-        """,
-        content,
-        str(embedding),
-        EMBEDDING_MODEL,
-        source,
-        merged_tags,
-        json.dumps(metadata),
-    )
+    async with db.acquire() as conn, conn.transaction():
+        row = await conn.fetchrow(
+            f"""
+            INSERT INTO memories (content, embedding, embedding_model, source, tags, metadata)
+            VALUES ($1, $2::vector, $3, $4, $5, $6::jsonb)
+            RETURNING id, created_at, {_SNAPSHOT_SQL} AS snap
+            """,
+            content,
+            str(embedding),
+            EMBEDDING_MODEL,
+            source,
+            merged_tags,
+            json.dumps(metadata),
+        )
+        await _record_event(conn, row["id"], "store", None, row["snap"])
 
     result = {
         "status": "stored",
@@ -998,9 +1026,15 @@ async def delete_memory(memory_id: str) -> str:
         Confirmation of deletion.
     """
     db = await get_pool()
-    result = await db.execute("DELETE FROM memories WHERE id = $1", memory_id)
+    async with db.acquire() as conn, conn.transaction():
+        row = await conn.fetchrow(
+            f"DELETE FROM memories WHERE id = $1 RETURNING {_SNAPSHOT_SQL} AS snap",
+            memory_id,
+        )
+        if row:
+            await _record_event(conn, memory_id, "delete", row["snap"], None)
 
-    if result == "DELETE 1":
+    if row:
         return json.dumps({"status": "deleted", "id": memory_id})
     else:
         return json.dumps({"status": "not_found", "id": memory_id})
@@ -1039,18 +1073,12 @@ async def update_memory(
 
     db = await get_pool()
 
-    existing = await db.fetchrow(
-        "SELECT id, content, tags, metadata FROM memories WHERE id = $1",
-        memory_id,
-    )
-    if not existing:
+    # Unlocked read: only to decide whether the new content needs embedding.
+    pre = await db.fetchrow("SELECT content FROM memories WHERE id = $1", memory_id)
+    if not pre:
         return json.dumps({"status": "not_found", "id": memory_id})
 
-    set_clauses = ["updated_at = NOW()"]
-    params: list = [memory_id]  # $1
-    idx = 2
-
-    if content is not None and content != existing["content"]:
+    async def embed() -> tuple:
         if client_ai is not None:
             (embedding, truncated), ai_metadata = await get_embedding(content, "doc"), {}
         else:
@@ -1058,80 +1086,125 @@ async def update_memory(
                 get_embedding(content, "doc"),
                 extract_metadata(content),
             )
-        ai_tags = [t.lower().strip() for t in ai_metadata.pop("topic_tags", [])]
+        return embedding, truncated, ai_metadata
 
-        # If caller also provided tags, use those + AI tags; otherwise use existing + AI tags
-        if tags is not None:
-            new_tags = list(dict.fromkeys(
-                [t.lower().strip() for t in tags] + ai_tags
-            ))
-        else:
-            new_tags = list(dict.fromkeys(
-                (existing["tags"] or []) + ai_tags
-            ))
+    def payload(r) -> str:
+        return json.dumps(
+            {
+                "status": "updated",
+                "id": str(r["id"]),
+                "content_preview": r["content"][:200],
+                "source": r["source"],
+                "tags": r["tags"],
+                "metadata": json.loads(r["metadata"]) if r["metadata"] else {},
+                "created_at": r["created_at"].isoformat(),
+                "updated_at": r["updated_at"].isoformat(),
+            },
+            cls=MemoryEncoder,
+        )
 
-        set_clauses.append(f"content = ${idx}")
-        params.append(content)
-        idx += 1
-        set_clauses.append(f"embedding = ${idx}::vector")
-        params.append(str(embedding))
-        idx += 1
-        set_clauses.append(f"embedding_model = ${idx}")
-        params.append(EMBEDDING_MODEL)
-        idx += 1
-        set_clauses.append(f"tags = ${idx}")
-        params.append(new_tags)
-        idx += 1
+    embedded = None
+    if content is not None and content != pre["content"]:
+        embedded = await embed()
 
-        # Merge AI metadata into existing
-        existing_meta = json.loads(existing["metadata"]) if existing["metadata"] else {}
-        if metadata:
-            existing_meta.update(metadata)
-        if ai_metadata:
-            existing_meta["ai"] = ai_metadata
-        if client_ai is not None:
-            _apply_client_ai(existing_meta, client_ai)
-        _embedding_meta(existing_meta, truncated)
-        set_clauses.append(f"metadata = ${idx}::jsonb")
-        params.append(json.dumps(existing_meta))
-        idx += 1
-    else:
-        # No content change — handle tags and metadata independently
-        if tags is not None:
-            set_clauses.append(f"tags = ${idx}")
-            params.append([t.lower().strip() for t in tags])
-            idx += 1
+    # The row lock is taken only after the embedding call, so no connection is
+    # held across the request. If another writer changed the content in the
+    # meantime and there is no embedding yet, leave the transaction, embed once
+    # and lock again.
+    for _ in range(2):
+        async with db.acquire() as conn, conn.transaction():
+            locked = await conn.fetchrow(
+                "SELECT id, content, source, tags, metadata, created_at, updated_at, "
+                f"{_SNAPSHOT_SQL} AS snap FROM memories WHERE id = $1 FOR UPDATE",
+                memory_id,
+            )
+            if not locked:
+                return json.dumps({"status": "not_found", "id": memory_id})
 
-        if metadata is not None or client_ai is not None:
-            existing_meta = json.loads(existing["metadata"]) if existing["metadata"] else {}
-            existing_meta.update(metadata or {})
-            if client_ai is not None:
-                _apply_client_ai(existing_meta, client_ai)
-            set_clauses.append(f"metadata = ${idx}::jsonb")
-            params.append(json.dumps(existing_meta))
-            idx += 1
+            needs_content = content is not None and content != locked["content"]
+            if needs_content and embedded is None:
+                pass  # leave the transaction, embed, go round again
+            else:
+                set_clauses = ["updated_at = NOW()"]
+                params: list = [memory_id]  # $1
+                idx = 2
+                stored_meta = locked["metadata"]
 
-    if len(set_clauses) == 1:
-        return json.dumps({"status": "no_changes", "id": memory_id})
+                if needs_content:
+                    embedding, truncated, ai_metadata = embedded
+                    ai_tags = [t.lower().strip() for t in ai_metadata.pop("topic_tags", [])]
 
-    row = await db.fetchrow(
-        f"UPDATE memories SET {', '.join(set_clauses)} WHERE id = $1 RETURNING id, content, source, tags, metadata, created_at, updated_at",
-        *params,
-    )
+                    # If caller also provided tags, use those + AI tags; otherwise use existing + AI tags
+                    if tags is not None:
+                        new_tags = list(dict.fromkeys(
+                            [t.lower().strip() for t in tags] + ai_tags
+                        ))
+                    else:
+                        new_tags = list(dict.fromkeys(
+                            (locked["tags"] or []) + ai_tags
+                        ))
 
-    return json.dumps(
-        {
-            "status": "updated",
-            "id": str(row["id"]),
-            "content_preview": row["content"][:200],
-            "source": row["source"],
-            "tags": row["tags"],
-            "metadata": json.loads(row["metadata"]) if row["metadata"] else {},
-            "created_at": row["created_at"].isoformat(),
-            "updated_at": row["updated_at"].isoformat(),
-        },
-        cls=MemoryEncoder,
-    )
+                    set_clauses.append(f"content = ${idx}")
+                    params.append(content)
+                    idx += 1
+                    set_clauses.append(f"embedding = ${idx}::vector")
+                    params.append(str(embedding))
+                    idx += 1
+                    set_clauses.append(f"embedding_model = ${idx}")
+                    params.append(EMBEDDING_MODEL)
+                    idx += 1
+                    set_clauses.append(f"tags = ${idx}")
+                    params.append(new_tags)
+                    idx += 1
+
+                    # Merge AI metadata into existing
+                    existing_meta = json.loads(stored_meta) if stored_meta else {}
+                    if metadata:
+                        existing_meta.update(metadata)
+                    if ai_metadata:
+                        existing_meta["ai"] = ai_metadata
+                    if client_ai is not None:
+                        _apply_client_ai(existing_meta, client_ai)
+                    _embedding_meta(existing_meta, truncated)
+                    set_clauses.append(f"metadata = ${idx}::jsonb")
+                    params.append(json.dumps(existing_meta))
+                    idx += 1
+                else:
+                    # No content change: handle tags and metadata independently,
+                    # and only write a column whose value differs.
+                    if tags is not None:
+                        new_tags = [t.lower().strip() for t in tags]
+                        if new_tags != locked["tags"]:
+                            set_clauses.append(f"tags = ${idx}")
+                            params.append(new_tags)
+                            idx += 1
+
+                    if metadata is not None or client_ai is not None:
+                        existing_meta = json.loads(stored_meta) if stored_meta else {}
+                        existing_meta.update(metadata or {})
+                        if client_ai is not None:
+                            _apply_client_ai(existing_meta, client_ai)
+                        if stored_meta is None or existing_meta != json.loads(stored_meta):
+                            set_clauses.append(f"metadata = ${idx}::jsonb")
+                            params.append(json.dumps(existing_meta))
+                            idx += 1
+
+                if not needs_content and tags is None and metadata is None and client_ai is None:
+                    return json.dumps({"status": "no_changes", "id": memory_id})
+
+                if len(set_clauses) == 1:
+                    # Values equal to the stored ones: no write and no event.
+                    return payload(locked)
+
+                row = await conn.fetchrow(
+                    f"UPDATE memories SET {', '.join(set_clauses)} WHERE id = $1 "
+                    f"RETURNING id, content, source, tags, metadata, created_at, updated_at, {_SNAPSHOT_SQL} AS snap",
+                    *params,
+                )
+                await _record_event(conn, row["id"], "update", locked["snap"], row["snap"])
+                return payload(row)
+        embedded = await embed()
+    raise RuntimeError("update_memory: content changed again while embedding")
 
 
 def _action_item_state(action_items: list, resolved: list[int], resolutions: dict) -> dict:
@@ -1173,46 +1246,53 @@ async def resolve_action_items(
         Updated open/resolved state for that memory, plus any invalid indices ignored.
     """
     db = await get_pool()
-    row = await db.fetchrow(
-        "SELECT id, metadata FROM memories WHERE id = $1",
-        memory_id,
-    )
-    if not row:
-        return json.dumps({"status": "not_found", "id": memory_id})
+    async with db.acquire() as conn, conn.transaction():
+        row = await conn.fetchrow(
+            f"SELECT id, metadata, {_SNAPSHOT_SQL} AS snap FROM memories WHERE id = $1 FOR UPDATE",
+            memory_id,
+        )
+        if not row:
+            return json.dumps({"status": "not_found", "id": memory_id})
 
-    meta = json.loads(row["metadata"]) if row["metadata"] else {}
-    ai = meta.get("ai") or {}
-    action_items = ai.get("action_items") or []
+        meta = json.loads(row["metadata"]) if row["metadata"] else {}
+        stored_meta = json.loads(row["metadata"]) if row["metadata"] else {}
+        ai = meta.get("ai") or {}
+        action_items = ai.get("action_items") or []
 
-    if not action_items:
-        return json.dumps({
-            "status": "no_action_items",
-            "id": memory_id,
-        })
+        if not action_items:
+            return json.dumps({
+                "status": "no_action_items",
+                "id": memory_id,
+            })
 
-    existing_resolved = set(ai.get("resolved_indices") or [])
-    valid_new = {i for i in indices if 0 <= i < len(action_items)}
-    invalid = sorted({i for i in indices if not (0 <= i < len(action_items))})
-    merged = sorted(existing_resolved | valid_new)
+        existing_resolved = set(ai.get("resolved_indices") or [])
+        valid_new = {i for i in indices if 0 <= i < len(action_items)}
+        invalid = sorted({i for i in indices if not (0 <= i < len(action_items))})
+        merged = sorted(existing_resolved | valid_new)
 
-    ai["resolved_indices"] = merged
-    if reason or evidence_id:
-        resolutions = ai.get("resolutions") or {}
-        note = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
-        if reason:
-            note["reason"] = reason
-        if evidence_id:
-            note["evidence_id"] = evidence_id
-        for i in valid_new:
-            resolutions[str(i)] = note
-        ai["resolutions"] = resolutions
-    meta["ai"] = ai
+        if merged != (ai.get("resolved_indices") or []):
+            ai["resolved_indices"] = merged
+        if reason or evidence_id:
+            resolutions = ai.get("resolutions") or {}
+            note = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+            if reason:
+                note["reason"] = reason
+            if evidence_id:
+                note["evidence_id"] = evidence_id
+            for i in valid_new:
+                resolutions[str(i)] = note
+            ai["resolutions"] = resolutions
+        meta["ai"] = ai
 
-    await db.execute(
-        "UPDATE memories SET metadata = $2::jsonb, updated_at = NOW() WHERE id = $1",
-        memory_id,
-        json.dumps(meta),
-    )
+        # A call that changes nothing writes nothing and logs nothing.
+        if meta != stored_meta:
+            updated = await conn.fetchrow(
+                "UPDATE memories SET metadata = $2::jsonb, updated_at = NOW() WHERE id = $1 "
+                f"RETURNING {_SNAPSHOT_SQL} AS snap",
+                memory_id,
+                json.dumps(meta),
+            )
+            await _record_event(conn, memory_id, "resolve", row["snap"], updated["snap"])
 
     return json.dumps({
         "status": "updated",
@@ -1235,35 +1315,44 @@ async def unresolve_action_items(memory_id: str, indices: IntList) -> str:
         Updated open/resolved state for that memory.
     """
     db = await get_pool()
-    row = await db.fetchrow(
-        "SELECT id, metadata FROM memories WHERE id = $1",
-        memory_id,
-    )
-    if not row:
-        return json.dumps({"status": "not_found", "id": memory_id})
+    async with db.acquire() as conn, conn.transaction():
+        row = await conn.fetchrow(
+            f"SELECT id, metadata, {_SNAPSHOT_SQL} AS snap FROM memories WHERE id = $1 FOR UPDATE",
+            memory_id,
+        )
+        if not row:
+            return json.dumps({"status": "not_found", "id": memory_id})
 
-    meta = json.loads(row["metadata"]) if row["metadata"] else {}
-    ai = meta.get("ai") or {}
-    action_items = ai.get("action_items") or []
+        meta = json.loads(row["metadata"]) if row["metadata"] else {}
+        stored_meta = json.loads(row["metadata"]) if row["metadata"] else {}
+        had_ai = "ai" in meta
+        ai = meta.get("ai") or {}
+        action_items = ai.get("action_items") or []
 
-    existing_resolved = set(ai.get("resolved_indices") or [])
-    merged = sorted(existing_resolved - set(indices))
+        existing_resolved = set(ai.get("resolved_indices") or [])
+        merged = sorted(existing_resolved - set(indices))
 
-    ai["resolved_indices"] = merged
-    resolutions = ai.get("resolutions") or {}
-    for i in indices:
-        resolutions.pop(str(i), None)
-    if resolutions:
-        ai["resolutions"] = resolutions
-    else:
-        ai.pop("resolutions", None)
-    meta["ai"] = ai
+        if merged != (ai.get("resolved_indices") or []):
+            ai["resolved_indices"] = merged
+        resolutions = ai.get("resolutions") or {}
+        for i in indices:
+            resolutions.pop(str(i), None)
+        if resolutions:
+            ai["resolutions"] = resolutions
+        else:
+            ai.pop("resolutions", None)
+        if ai or had_ai:
+            meta["ai"] = ai
 
-    await db.execute(
-        "UPDATE memories SET metadata = $2::jsonb, updated_at = NOW() WHERE id = $1",
-        memory_id,
-        json.dumps(meta),
-    )
+        # A call that changes nothing writes nothing and logs nothing.
+        if meta != stored_meta:
+            updated = await conn.fetchrow(
+                "UPDATE memories SET metadata = $2::jsonb, updated_at = NOW() WHERE id = $1 "
+                f"RETURNING {_SNAPSHOT_SQL} AS snap",
+                memory_id,
+                json.dumps(meta),
+            )
+            await _record_event(conn, memory_id, "unresolve", row["snap"], updated["snap"])
 
     return json.dumps({
         "status": "updated",
