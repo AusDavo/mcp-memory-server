@@ -147,8 +147,14 @@ def check_results(name, data, want, kwargs):
           f"{name}: similarity does not rise with vector rank")
 
 
+async def _keep_session(conn):
+    # No reset on release, so a plain session SET would still show on the
+    # next acquire and the leak check below can fail.
+    pass
+
+
 async def run(url, mod, fn, base):
-    pool = await asyncpg.create_pool(url, min_size=1, max_size=1,
+    pool = await asyncpg.create_pool(url, min_size=1, max_size=1, reset=_keep_session,
                                      server_settings={"enable_seqscan": "off", "enable_bitmapscan": "off"})
     try:
         await load_db(pool)
