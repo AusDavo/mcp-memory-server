@@ -1389,7 +1389,8 @@ async def weekly_review(
 
 OPEN_ITEMS_DEFAULT_LIMIT, OPEN_ITEMS_MAX_LIMIT = 50, 200
 # The resolved list is a recent-activity view, so it has its own small cap.
-# This keeps the largest reply (200 open + 15 resolved) under the ~100k client cap.
+# The reply is built with ensure_ascii=False, so the largest reply (200 open + 15
+# resolved, items at the 300 char cap) stays under the ~100k char client cap.
 OPEN_ITEMS_RESOLVED_MAX = 15
 
 
@@ -1527,7 +1528,7 @@ async def open_action_items(
             "resolved_truncated": len(resolved_list) > resolved_limit,
             "resolved_days": resolved_days,
         })
-    return json.dumps(result, cls=MemoryEncoder)
+    return json.dumps(result, cls=MemoryEncoder, ensure_ascii=False)
 
 
 @mcp.tool()

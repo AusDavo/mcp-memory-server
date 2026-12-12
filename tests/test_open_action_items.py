@@ -22,6 +22,7 @@ import sys
 import time
 import traceback
 import uuid
+from datetime import datetime, timedelta, timezone
 
 import asyncpg
 
@@ -328,7 +329,7 @@ async def run_cases(mod, pool):
     long_item = "x" * 300
     for n in range(40):
         await seed(pool, metadata=ai([long_item], resolved=[0],
-                   resolutions={"0": {"at": "2026-12-11T00:00:00+00:00", "reason": "r" * 300,
+                   resolutions={"0": {"at": (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(), "reason": "r" * 300,
                                       "evidence_id": str(uuid.uuid4())}}), created=10, updated=0.1)
     for n in range(210):
         await seed(pool, metadata=ai([long_item]), created=20 + n)
@@ -337,6 +338,12 @@ async def run_cases(mod, pool):
           and r["resolved_truncated"] is True, str(r["resolved_count"]))
     size = len(await oai(include_resolved=True, limit=200, resolved_days=36500))
     check("20b largest reply under 100k chars", size < 100_000, str(size))
+    await wipe(pool)
+    await seed(pool, metadata=ai(["caf\u00e9 \u2014 call"]), created=5)
+    raw = await oai()
+    check("20b non-ASCII text is not escaped", "caf\u00e9" in raw and "\\u00e9" not in raw, raw[:200])
+    for n in range(210):
+        await seed(pool, metadata=ai([long_item]), created=20 + n)
     r = j(await oai(resolved_days=1000000))
     check("20b huge resolved_days is clamped", r["count"] == 50, str(r)[:200])
 
