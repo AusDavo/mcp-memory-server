@@ -1388,6 +1388,9 @@ async def weekly_review(
 
 
 OPEN_ITEMS_DEFAULT_LIMIT, OPEN_ITEMS_MAX_LIMIT = 50, 200
+# The resolved list is a recent-activity view, so it has its own small cap.
+# This keeps the largest reply (200 open + 15 resolved) under the ~100k client cap.
+OPEN_ITEMS_RESOLVED_MAX = 15
 
 
 def _resolution_time(note: object, updated_at: datetime) -> tuple[datetime, bool]:
@@ -1429,7 +1432,8 @@ async def open_action_items(
         order: 'oldest' (default) or 'newest', by the memory's creation time.
         include_resolved: If True, also return items resolved in the last
                           resolved_days days, in a separate 'resolved' list.
-        resolved_days: Window for include_resolved (default 7).
+        resolved_days: Window for include_resolved (default 7, max 36500).
+                       The resolved list is capped at min(limit, 15) items.
 
     Returns:
         items, count, total_open and truncated. With include_resolved, also
@@ -1441,7 +1445,8 @@ async def open_action_items(
     if order not in ("oldest", "newest"):
         return json.dumps({"status": "error", "error": "order must be 'oldest' or 'newest'"})
     limit = max(1, min(limit, OPEN_ITEMS_MAX_LIMIT))
-    resolved_days = max(1, resolved_days)
+    resolved_days = max(1, min(resolved_days, 36500))
+    resolved_limit = min(limit, OPEN_ITEMS_RESOLVED_MAX)
 
     conditions = [
         "CASE WHEN jsonb_typeof(metadata->'ai'->'action_items') = 'array' "
@@ -1516,10 +1521,10 @@ async def open_action_items(
     if include_resolved:
         resolved_list.sort(key=lambda p: p[0], reverse=True)
         result.update({
-            "resolved": [r for _, r in resolved_list[:limit]],
-            "resolved_count": min(len(resolved_list), limit),
+            "resolved": [r for _, r in resolved_list[:resolved_limit]],
+            "resolved_count": min(len(resolved_list), resolved_limit),
             "total_resolved": len(resolved_list),
-            "resolved_truncated": len(resolved_list) > limit,
+            "resolved_truncated": len(resolved_list) > resolved_limit,
             "resolved_days": resolved_days,
         })
     return json.dumps(result, cls=MemoryEncoder)

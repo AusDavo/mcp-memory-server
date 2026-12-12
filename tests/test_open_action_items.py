@@ -323,6 +323,23 @@ async def run_cases(mod, pool):
     check("20 resolved list is limited", r["resolved_count"] == 2 and len(r["resolved"]) == 2
           and r["resolved_truncated"] is True and r["total_resolved"] == 3, str(r))
 
+    # 20b. Resolved cap, huge resolved_days, and worst-case reply size.
+    await wipe(pool)
+    long_item = "x" * 300
+    for n in range(40):
+        await seed(pool, metadata=ai([long_item], resolved=[0],
+                   resolutions={"0": {"at": "2026-12-11T00:00:00+00:00", "reason": "r" * 300,
+                                      "evidence_id": str(uuid.uuid4())}}), created=10, updated=0.1)
+    for n in range(210):
+        await seed(pool, metadata=ai([long_item]), created=20 + n)
+    r = j(await oai(include_resolved=True, limit=200))
+    check("20b resolved capped at 15", r["resolved_count"] == 15 and r["total_resolved"] == 40
+          and r["resolved_truncated"] is True, str(r["resolved_count"]))
+    size = len(await oai(include_resolved=True, limit=200, resolved_days=36500))
+    check("20b largest reply under 100k chars", size < 100_000, str(size))
+    r = j(await oai(resolved_days=1000000))
+    check("20b huge resolved_days is clamped", r["count"] == 50, str(r)[:200])
+
     # 21 and 22. Malformed action_items.
     await wipe(pool)
     bad_ai = [{"ai": {"action_items": "do it"}}, {"ai": {"action_items": 5}},
