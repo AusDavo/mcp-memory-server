@@ -632,10 +632,11 @@ async def main(port):
 
     # ── Tool surface ──
     names = sorted(t.name for t in await server.mcp.list_tools())
-    check("31 the tool surface is the eleven existing tools",
+    # Event history adds no tool. Update this list when a later change adds one.
+    check("31 event history adds no tool to the existing twelve",
           names == sorted(["store_memory", "store_memories", "search_memory", "delete_memory", "update_memory",
                            "find_related", "list_recent", "memory_stats", "weekly_review",
-                           "resolve_action_items", "unresolve_action_items"]), str(names))
+                           "resolve_action_items", "unresolve_action_items", "open_action_items"]), str(names))
 
     for p in (pool, mig, scratch):
         await p.close()
