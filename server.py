@@ -1272,7 +1272,9 @@ async def resolve_action_items(
 
         if merged != (ai.get("resolved_indices") or []):
             ai["resolved_indices"] = merged
-        if reason or evidence_id:
+        # Only a call that resolves a valid index records a note, so a call
+        # with only invalid indices leaves metadata untouched.
+        if (reason or evidence_id) and valid_new:
             resolutions = ai.get("resolutions") or {}
             note = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
             if reason:
@@ -1335,12 +1337,14 @@ async def unresolve_action_items(memory_id: str, indices: IntList) -> str:
         if merged != (ai.get("resolved_indices") or []):
             ai["resolved_indices"] = merged
         resolutions = ai.get("resolutions") or {}
-        for i in indices:
-            resolutions.pop(str(i), None)
-        if resolutions:
-            ai["resolutions"] = resolutions
-        else:
-            ai.pop("resolutions", None)
+        removed = [resolutions.pop(str(i), None) for i in indices]
+        # Touch the key only when a note was removed, so a call that clears
+        # nothing leaves the stored metadata exactly as it was.
+        if any(r is not None for r in removed):
+            if resolutions:
+                ai["resolutions"] = resolutions
+            else:
+                ai.pop("resolutions", None)
         if ai or had_ai:
             meta["ai"] = ai
 

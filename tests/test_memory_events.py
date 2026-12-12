@@ -347,6 +347,12 @@ async def main(port):
               res["status"] == "updated" and res["invalid_indices"] == [99]
               and not await events_since(s0) and await raw_row(target) == row0, str(res))
 
+    s0, row0 = await max_seq(), await raw_row(fresh)
+    res = json.loads(await resolve(fresh, [99], reason="x", evidence_id="e"))
+    check("14b resolve with only invalid indices and a reason: no event, row untouched",
+          res["status"] == "updated" and res["invalid_indices"] == [99]
+          and not await events_since(s0) and await raw_row(fresh) == row0, str(res))
+
     s0, row0 = await max_seq(), await raw_row(r)
     json.loads(await resolve(r, [1]))
     check("15a resolve of an already resolved index without a reason: no event",
@@ -380,6 +386,14 @@ async def main(port):
     check("17c unresolve on a memory with no metadata.ai: no event, row untouched, same result",
           res == {"status": "updated", "id": plain, "open": [], "resolved": []}
           and not await events_since(s0) and await raw_row(plain) == row0, str(res))
+
+    empty = await new_memory("memory with an empty resolutions map", action_items=["x"])
+    await q("UPDATE memories SET metadata = jsonb_set(metadata, '{ai,resolutions}', '{}'::jsonb) WHERE id = $1",
+            empty)
+    s0, row0 = await max_seq(), await raw_row(empty)
+    res = json.loads(await unresolve(empty, [0]))
+    check("17d unresolve that clears nothing keeps a stored empty resolutions map: no event",
+          res["status"] == "updated" and not await events_since(s0) and await raw_row(empty) == row0, str(res))
 
     # ── Append-only ──
     n = await count_events()
