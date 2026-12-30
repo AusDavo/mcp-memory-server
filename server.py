@@ -817,9 +817,9 @@ async def store_memories(
     }, cls=MemoryEncoder)
 
 
-def _search_result(row) -> dict:
-    """One search hit, without what a reader can't use: resolved action items
-    and their notes, extraction bookkeeping and ranking internals."""
+def _memory_result(row) -> dict:
+    """A memory as reads return it, without what a reader can't use: resolved
+    action items and their notes, and extraction bookkeeping."""
     meta = json.loads(row["metadata"]) if row["metadata"] else {}
     ai = meta.pop("ai", None) or {}
     meta.pop("embedding", None)
@@ -828,11 +828,8 @@ def _search_result(row) -> dict:
         "content": row["content"],
         "source": row["source"],
         "tags": row["tags"],
-        "similarity": round(float(row["vector_score"]), 4),
         "created_at": row["created_at"].isoformat(timespec="minutes"),
     }
-    if row["keyword_mode"]:
-        result["keyword_mode"] = row["keyword_mode"]
     if ai.get("type"):
         result["memory_type"] = ai["type"]
     open_items = _action_item_state(ai.get("action_items") or [], ai.get("resolved_indices") or [], {})["open"]
@@ -840,6 +837,15 @@ def _search_result(row) -> dict:
         result["open_action_items"] = open_items
     if meta:
         result["metadata"] = meta
+    return result
+
+
+def _search_result(row) -> dict:
+    """One search hit: the memory plus how well it matched."""
+    result = _memory_result(row)
+    result["similarity"] = round(float(row["vector_score"]), 4)
+    if row["keyword_mode"]:
+        result["keyword_mode"] = row["keyword_mode"]
     return result
 
 
@@ -994,6 +1000,105 @@ async def search_memory(
         if not exact and max(r["similarity"] for r in results) < WEAK_MATCH_THRESHOLD:
             reply["weak_match"] = True
     return json.dumps(reply, cls=MemoryEncoder)
+
+
+QUERY_PREVIEW_CHARS = 300
+
+
+def _parse_when(name: str, value: str | None) -> datetime | None:
+    """An ISO 8601 date or datetime. Without an offset it is read as UTC."""
+    if value is None:
+        return None
+    try:
+        when = datetime.fromisoformat(value.strip())
+    except ValueError:
+        raise ToolError(f"{name} must be an ISO 8601 date or datetime, like 2026-01-31") from None
+    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+
+
+@mcp.tool()
+async def query_memory(
+    text: str | None = None,
+    tags: TagList = None,
+    source: str | None = None,
+    memory_type: str | None = None,
+    created_after: str | None = None,
+    created_before: str | None = None,
+    order: str = "newest",
+    limit: int = 20,
+    offset: int = 0,
+    full: bool = False,
+) -> str:
+    """
+    List memories by exact filters, with a total count. Use it for "all X
+    since a date", "how many mention Y" or paging through everything that
+    matches. Use search_memory to find memories by meaning. All filters are
+    optional and combine with AND.
+
+    Args:
+        text: Every word must appear in the memory, in any order. Ignores case
+              and matches parts of words.
+        tags: Only memories with ALL of these tags.
+        source: Only memories from this source.
+        memory_type: observation, task, decision, idea, reference, person_note
+                     or meeting. Memories stored without a type never match.
+        created_after: ISO date or datetime, inclusive. UTC unless it has an offset.
+        created_before: ISO date or datetime, exclusive. UTC unless it has an offset.
+        order: 'newest' (default) or 'oldest', by creation time.
+        limit: Maximum number of results (default 20, max 100).
+        offset: Number of matches to skip, for paging.
+        full: Return whole memories instead of the first 300 characters.
+
+    Returns:
+        total (every match, not just this page), count, and results. A result
+        cut to its first 300 characters has truncated: true.
+    """
+    if order not in ("newest", "oldest"):
+        raise ToolError("order must be 'newest' or 'oldest'")
+    if memory_type is not None:
+        memory_type = memory_type.strip().lower()
+        if memory_type not in MEMORY_TYPES:
+            raise ToolError(f"memory_type must be one of: {', '.join(MEMORY_TYPES)}")
+    after = _parse_when("created_after", created_after)
+    before = _parse_when("created_before", created_before)
+    limit, offset = max(1, min(limit, 100)), max(0, offset)
+
+    conditions, params = [], []
+    for clause, value in (
+        ("content ILIKE ALL(${}::text[])", [_ilike_pattern(w) for w in (text or "").split()]),
+        ("tags @> ${}::text[]", [t.lower().strip() for t in tags or []]),
+        ("source = ${}", source),
+        ("metadata->'ai'->>'type' = ${}", memory_type),
+        ("created_at >= ${}", after),
+        ("created_at < ${}", before),
+    ):
+        if value:
+            params.append(value)
+            conditions.append(clause.format(len(params)))
+    where = "WHERE " + " AND ".join(conditions) if conditions else ""
+    direction = "DESC" if order == "newest" else "ASC"
+
+    db = await get_pool()
+    # One snapshot, so the total and the page agree.
+    async with db.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+        total = await conn.fetchval(f"SELECT count(*) FROM memories {where}", *params)
+        rows = await conn.fetch(
+            f"""
+            SELECT id, content, source, tags, metadata, created_at
+            FROM memories {where}
+            ORDER BY created_at {direction}, id
+            LIMIT ${len(params) + 1} OFFSET ${len(params) + 2}
+            """,
+            *params, limit, offset,
+        )
+
+    results = [_memory_result(row) for row in rows]
+    if not full:
+        for r in results:
+            if len(r["content"]) > QUERY_PREVIEW_CHARS:
+                r["content"] = r["content"][:QUERY_PREVIEW_CHARS]
+                r["truncated"] = True
+    return json.dumps({"total": total, "count": len(results), "offset": offset, "results": results}, cls=MemoryEncoder)
 
 
 @mcp.tool()

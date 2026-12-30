@@ -31,6 +31,7 @@ Phone/browser ──HTTPS───────┘                  ▼
 | `store_memory` | Save text with auto-generated embedding, plus optional `action_items` / `memory_type` (or AI-extracted metadata when no client metadata is given and OpenAI is configured). Detects near-duplicates (configurable threshold) — pass `force: true` to skip. |
 | `store_memories` | Batch store up to 20 memories in one call. Each is processed concurrently with independent duplicate detection. |
 | `search_memory` | Hybrid semantic + full-text search. Optionally filter by `tags` (all must match) and/or `source`. |
+| `query_memory` | List memories by exact filters (`text`, `tags`, `source`, `memory_type`, `created_after`, `created_before`) with a total count and `offset` paging. For "all decisions since March" or "how many mention X", which a top-k search can't answer. Read-only. Returns the first 300 characters of each memory unless `full: true`. |
 | `list_recent` | List the last N memories, optionally filtered by source |
 | `delete_memory` | Remove a memory by UUID |
 | `update_memory` | Update content, tags, metadata, `action_items` or `memory_type` on an existing memory. Re-embeds automatically if content changes. |
@@ -125,7 +126,7 @@ claude mcp add memory-server \
     -- https://your-domain.example.com/mcp
 ```
 
-Restart Claude Code. The eleven tools and two prompts will be available in every project.
+Restart Claude Code. The tools and two prompts will be available in every project.
 
 ## Webhook / Capture Form
 
@@ -278,7 +279,7 @@ Two optional variables narrow what a scoped key can do, keyed by the same `<NAME
 ```
 
 - With `MCP_KEY_TOOLS_<NAME>` set, the key lists and calls only those tools. Any other call fails before it reaches the database. `/webhook/capture` is refused unless `store_memory` is in the list.
-- A key with `MCP_KEY_TOOLS_<NAME>` does not get `open_action_items` until it is added to that list.
+- A key with `MCP_KEY_TOOLS_<NAME>` does not get `open_action_items` or `query_memory` until it is added to that list.
 - `MCP_KEY_TAGS_<NAME>` is merged into every search's `tags` filter (which matches memories carrying all of them), so the key can't see memories outside the tag. It needs `MCP_KEY_TOOLS_<NAME>: search_memory` and nothing else. No other tool filters every read by tag. `open_action_items` takes a `tags` filter but is not in the tag-scoped set, so a tag-limited key can't list it. Stores can't be listed either: their duplicate check and `related_earlier` search the whole table and return previews, which would show memories outside the tag.
 - The server refuses to start if a limit variable matches no `MCP_API_KEY_<NAME>` (names are upper case), or if a tool name isn't registered. A typo can't leave a key with more access than intended.
 - A key with neither variable keeps every tool, as before.
