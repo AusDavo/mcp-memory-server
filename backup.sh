@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-BACKUP_DIR="/srv/docker/mcp-memory-server/backups"
 RETENTION_DAYS=14
 
 # Optional alerting config (untracked, gitignored). Defines KUMA_PUSH_URL
@@ -10,11 +9,15 @@ RETENTION_DAYS=14
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 [ -f "$SCRIPT_DIR/.backup-env" ] && . "$SCRIPT_DIR/.backup-env"
 
+# Both can be set in .backup-env or the environment.
+BACKUP_DIR="${BACKUP_DIR:-$SCRIPT_DIR/backups}"
+DB_CONTAINER="${DB_CONTAINER:-mcp-memory-db}"
+
 mkdir -p "$BACKUP_DIR"
 
 # pipefail (set above) makes the script exit non-zero if pg_dump fails, so the
 # heartbeat below is only reached when the dump AND rotation both succeed.
-docker exec mcp-memory-db pg_dump -U memory memory \
+docker exec "$DB_CONTAINER" pg_dump -U memory memory \
   | gzip > "$BACKUP_DIR/memory-$(date +%Y%m%d-%H%M%S).sql.gz"
 
 find "$BACKUP_DIR" -name "*.sql.gz" -mtime +$RETENTION_DAYS -delete

@@ -99,6 +99,8 @@ MCP_API_KEY=<generate-with-openssl-rand-hex-32>
 
 The `DATABASE_URL` must use the container name (`mcp-memory-db`), not the service name (`db`), to avoid DNS collisions if the server container is on a shared Docker network.
 
+To run a second copy on the same machine, give it its own `.env` with `CONTAINER_PREFIX=mcp-memory-dev` and a `DATABASE_URL` that points at `mcp-memory-dev-db`, then start it with `docker compose -p mcp-memory-dev up -d`. For its backups, set `DB_CONTAINER` and `BACKUP_DIR` for `backup.sh`.
+
 ### 2. Start the stack
 
 ```bash
@@ -285,6 +287,10 @@ Two optional variables narrow what a scoped key can do, keyed by the same `<NAME
 - A key with neither variable keeps every tool, as before.
 
 For a search-only key for an agent you don't fully trust, set `MCP_KEY_TOOLS_<NAME>: search_memory`, with a tag if it should see only part of the store. A key without a tag limit can also be given `open_action_items`, which only reads, or `store_memory` to add notes without changing or deleting anything. Its writes carry `source="<name>"`, so they're easy to find and remove, but its store replies can show previews of any memory.
+
+## Sources
+
+`source` says which client or tool stored a memory. Use one fixed name per client (`claude-code`, `mobile`), so that `memory_stats` and the `source` filters stay useful. Put the session, date or project in `tags` or `metadata`. Names are trimmed and lower-cased when a memory is stored. A scoped API key sets the source itself, which is the most reliable route for an automated client.
 
 ## MCP client compatibility
 

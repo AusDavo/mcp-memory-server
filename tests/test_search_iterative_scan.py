@@ -89,6 +89,10 @@ async def load_db(pool):
     rare_src = {i + 1 for i in rare_tag}
     async with pool.acquire() as c:
         await c.execute(schema)
+        # Same index, built once after the load: much faster than growing it
+        # row by row.
+        index = await c.fetchval("SELECT pg_get_indexdef('idx_memories_embedding'::regclass)")
+        await c.execute("DROP INDEX idx_memories_embedding")
         batch = []
         for i in range(ROWS):
             tags = ["rare"] if i in rare_tag else ["common"]
@@ -99,6 +103,7 @@ async def load_db(pool):
                     "INSERT INTO memories (content, embedding, source, tags) VALUES ($1, $2::vector, $3, $4)",
                     batch)
                 batch = []
+        await c.execute(index)
         await c.execute("ANALYZE memories")
 
 
