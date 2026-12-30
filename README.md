@@ -17,7 +17,8 @@ Phone/browser ──HTTPS───────┘                  ▼
 - **Database**: Postgres 17 with pgvector — stores text alongside vector embeddings (1536 dims for OpenAI, 768 for nomic-embed-text) and the model that produced each one
 - **Server**: Python 3.13 + FastMCP — Streamable HTTP transport with Bearer token auth
 - **Embeddings**: OpenAI `text-embedding-3-small` by default, configurable to any OpenAI-compatible API or to Ollama's native API (see [Local embeddings](#local-embeddings-ollama)). The server refuses to start if the configured model doesn't match the stored vectors
-- **Search**: Hybrid — a vector candidate list fused by reciprocal rank fusion (`RRF_K`, default 60) with a keyword list that admits only strong matches: memories containing the query's identifier-like tokens verbatim (hostnames, config keys, hashes, error codes; weighted 2×), otherwise memories matching every query term, provided they are also in the vector top 10 (so long memories can't get in on word count alone). Each result's `keyword_mode` says which applied
+- **Search**: Hybrid — a vector candidate list fused by reciprocal rank fusion (`RRF_K`, default 60) with a keyword list that admits only strong matches: memories containing the query's identifier-like tokens verbatim (hostnames, config keys, hashes, error codes; weighted 2×), otherwise memories matching every query term, provided they are also in the vector top 10 (so long memories can't get in on word count alone). A result's `keyword_mode` says which applied, and is left out for vector-only hits
+- **Search replies**: each result has the full text, its open action items (with the index `resolve_action_items` takes) and any metadata you supplied. Resolved items, extraction details and ranking internals are left out to save the caller's context. Set `WEAK_MATCH_THRESHOLD` and a reply where nothing reaches that similarity, and no identifier matched, carries `weak_match: true`
 - **Metadata**: the calling client can pass a memory's `action_items` and `memory_type`. Otherwise, if `OPENAI_API_KEY` is set, GPT-4o-mini extracts them (plus tags and entities); it's best-effort and never blocks storage
 - **Duplicate detection**: Cosine similarity check before insert (default threshold 0.95, configurable via `DUPLICATE_THRESHOLD`; the right value depends on the embedding model)
 - **Related on store**: a successful store also returns `related_earlier`: up to 5 earlier memories at or above `RELATED_ON_STORE_THRESHOLD` (default 0.85), each with its open action items. Memories go stale when a session saves "PR1 shipped" and leaves "PR1 not started" reading as open; the session that wrote the outcome is the cheapest place to close the plan, so the server instructions ask it to resolve the items (`evidence_id` = the new memory) or add a dated STATUS line. Best-effort: a failed lookup never fails the store
@@ -89,6 +90,7 @@ MCP_API_KEY=<generate-with-openssl-rand-hex-32>
 # FIND_RELATED_THRESHOLD=0.85      # find_related default
 # FIND_RELATED_NEIGHBORS=10        # nearest neighbours find_related checks per memory (1-100)
 # RELATED_ON_STORE_THRESHOLD=0.85  # store returns earlier memories at or above this (0 = off)
+# WEAK_MATCH_THRESHOLD=0            # search flags replies whose best match is below this (0 = off)
 
 # Optional — reciprocal rank fusion constant for hybrid search (default 60):
 # RRF_K=60
@@ -215,9 +217,10 @@ EMBEDDING_NUM_THREAD=2          # match to your CPU; omit to let Ollama choose
 EMBEDDING_MAX_TOKENS=2048       # nomic's context; longer inputs are truncated
 DUPLICATE_THRESHOLD=0.975
 FIND_RELATED_THRESHOLD=0.90
+WEAK_MATCH_THRESHOLD=0.62
 ```
 
-Why these thresholds: nomic's cosine scale runs higher than OpenAI's (unrelated memories score about 0.63, against 0.34). Light edits of a memory (typo, added line, dropped sentence) all scored at least 0.981, while distinct memories about closely related facts reached 0.962. 0.975 sits between the two.
+Why these thresholds: nomic's cosine scale runs higher than OpenAI's (unrelated memories score about 0.63, against 0.34). Light edits of a memory (typo, added line, dropped sentence) all scored at least 0.981, while distinct memories about closely related facts reached 0.962. 0.975 sits between the two. `WEAK_MATCH_THRESHOLD` sits just under the score unrelated memories reach, so it flags only clear misses.
 
 Memories longer than the model's context are embedded from their start only, and are flagged `metadata.embedding.truncated`. Keyword search still indexes their full text.
 
