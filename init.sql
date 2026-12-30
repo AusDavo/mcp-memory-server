@@ -34,7 +34,7 @@ CREATE TABLE IF NOT EXISTS memory_events (
     seq BIGSERIAL NOT NULL UNIQUE,
     memory_id UUID NOT NULL,
     at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    op TEXT NOT NULL CHECK (op IN ('store', 'update', 'delete', 'resolve', 'unresolve')),
+    op TEXT NOT NULL CHECK (op IN ('store', 'update', 'delete', 'resolve', 'unresolve', 'restore')),
     actor TEXT NOT NULL,
     before JSONB,
     after JSONB,

@@ -568,7 +568,9 @@ async def main(port):
         fn = await q("SELECT prosrc FROM pg_proc WHERE proname = 'memory_events_append_only'", p=p)
         return [[tuple(r) for r in x] for x in (cols, idx, cons, trg, fn)]
 
-    check("26 migration and init.sql produce the same table",
+    async with mig.acquire() as cn:
+        await cn.execute(open(os.path.join(REPO, "migrations", "004-restore-op.sql")).read())
+    check("26 migrations and init.sql produce the same table",
           await schema_facts(mig) == await schema_facts(pool))
 
     current["pool"] = mig
@@ -634,12 +636,12 @@ async def main(port):
 
     # ── Tool surface ──
     names = sorted(t.name for t in await server.mcp.list_tools())
-    # Event history adds no tool. Update this list when a later change adds one.
-    check("31 event history adds no tool to the existing thirteen",
+    # Update this list when a change adds a tool.
+    check("31 tool surface is the expected sixteen",
           names == sorted(["store_memory", "store_memories", "search_memory", "delete_memory", "update_memory",
                            "find_related", "list_recent", "memory_stats", "weekly_review",
                            "resolve_action_items", "unresolve_action_items", "open_action_items",
-                           "query_memory"]), str(names))
+                           "query_memory", "get_memory", "memory_history", "restore_memory"]), str(names))
 
     for p in (pool, mig, scratch):
         await p.close()
