@@ -160,13 +160,19 @@ async def run(url, mod, fn, base):
         await load_db(pool)
         qvec = rand_vec(random.Random(SEED + 1))
         await check_plan(pool, qvec)
+        # The default differs between pgvector versions (off before 1.0,
+        # strict_order since), so start from a value neither it nor the server uses.
+        async with pool.acquire() as c:
+            await c.execute("SET hnsw.iterative_scan = relaxed_order")
         after = await run_cases(mod, fn, pool, qvec)
         for case, kwargs, want in CASES:
             check_results(case, after[case], want, kwargs)
         async with pool.acquire() as c:
             val = await c.fetchval("SHOW hnsw.iterative_scan")
-        check(val == "off", f"setting does not leak out of the transaction (got {val})")
+        check(val == "relaxed_order", f"setting does not leak out of the transaction (got {val})")
         if base:
+            async with pool.acquire() as c:
+                await c.execute("SET hnsw.iterative_scan = off")
             before = await run_cases(base[0], base[1], pool, qvec)
             print(f"\n{'case':28} {'before':>7} {'after':>7}")
             for case, kwargs, want in CASES:
