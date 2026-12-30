@@ -43,6 +43,10 @@ FIND_RELATED_NEIGHBORS = max(1, min(100, int(os.environ.get("FIND_RELATED_NEIGHB
 # cut and returned ~1.4 memories per store over a week (2026-10-24).
 RELATED_ON_STORE_THRESHOLD = float(os.environ.get("RELATED_ON_STORE_THRESHOLD", "0.85"))
 RELATED_ON_STORE_LIMIT = 5
+# search_memory sets weak_match when no result reaches this similarity and none
+# matched an identifier. It depends on the embedding model, so it's off (0)
+# until set.
+WEAK_MATCH_THRESHOLD = float(os.environ.get("WEAK_MATCH_THRESHOLD", "0"))
 
 # Embedding provider:
 #   openai — any OpenAI-compatible /v1/embeddings API (default)
@@ -813,6 +817,32 @@ async def store_memories(
     }, cls=MemoryEncoder)
 
 
+def _search_result(row) -> dict:
+    """One search hit, without what a reader can't use: resolved action items
+    and their notes, extraction bookkeeping and ranking internals."""
+    meta = json.loads(row["metadata"]) if row["metadata"] else {}
+    ai = meta.pop("ai", None) or {}
+    meta.pop("embedding", None)
+    result = {
+        "id": str(row["id"]),
+        "content": row["content"],
+        "source": row["source"],
+        "tags": row["tags"],
+        "similarity": round(float(row["vector_score"]), 4),
+        "created_at": row["created_at"].isoformat(timespec="minutes"),
+    }
+    if row["keyword_mode"]:
+        result["keyword_mode"] = row["keyword_mode"]
+    if ai.get("type"):
+        result["memory_type"] = ai["type"]
+    open_items = _action_item_state(ai.get("action_items") or [], ai.get("resolved_indices") or [], {})["open"]
+    if open_items:
+        result["open_action_items"] = open_items
+    if meta:
+        result["metadata"] = meta
+    return result
+
+
 @mcp.tool()
 async def search_memory(
     query: str,
@@ -831,10 +861,12 @@ async def search_memory(
         source: Optional source filter (e.g. 'claude-code').
 
     Returns:
-        List of matching memories ranked by fused relevance (score), with cosine
-        similarity, each list's rank (null if that list missed the memory), and
-        keyword_mode: "identifier" when exact identifiers in the query matched,
-        "all_terms" when every query term matched, null for vector-only hits.
+        Matching memories, best first, with cosine similarity. keyword_mode is
+        "identifier" when exact identifiers in the query matched, "all_terms"
+        when every query term matched, and absent otherwise. open_action_items
+        lists unresolved items by the index resolve_action_items takes.
+        weak_match: true means nothing scored well, so the store may have no
+        answer.
     """
     db = await get_pool()
     limit = min(limit, 50)
@@ -947,7 +979,7 @@ async def search_memory(
             )
             SELECT m.id, m.content, m.source, m.tags, m.metadata, m.created_at,
                    1 - (m.embedding <=> $1::vector) AS vector_score,
-                   f.fts_score, f.vector_rank, f.keyword_rank, f.keyword_mode, f.score
+                   f.keyword_mode
             FROM fused f JOIN memories m ON m.id = f.id
             ORDER BY f.score DESC, vector_score DESC
             LIMIT $2
@@ -955,28 +987,13 @@ async def search_memory(
             *params,
         )
 
-    results = [
-        {
-            "id": str(row["id"]),
-            "content": row["content"],
-            "source": row["source"],
-            "tags": row["tags"],
-            "metadata": json.loads(row["metadata"]) if row["metadata"] else {},
-            "score": round(float(row["score"]), 5),
-            "similarity": round(float(row["vector_score"]), 4),
-            "fts_score": round(float(row["fts_score"]), 4),
-            "vector_rank": row["vector_rank"],
-            "keyword_rank": row["keyword_rank"],
-            "keyword_mode": row["keyword_mode"],
-            "created_at": row["created_at"].isoformat(),
-        }
-        for row in rows
-    ]
-
-    return json.dumps(
-        {"query": query, "count": len(results), "results": results},
-        cls=MemoryEncoder,
-    )
+    results = [_search_result(row) for row in rows]
+    reply = {"query": query, "count": len(results), "results": results}
+    if results and WEAK_MATCH_THRESHOLD > 0:
+        exact = any(r.get("keyword_mode") == "identifier" for r in results)
+        if not exact and max(r["similarity"] for r in results) < WEAK_MATCH_THRESHOLD:
+            reply["weak_match"] = True
+    return json.dumps(reply, cls=MemoryEncoder)
 
 
 @mcp.tool()

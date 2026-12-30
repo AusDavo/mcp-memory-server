@@ -29,8 +29,7 @@ import asyncpg
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DIMS, ROWS, RARE, SEED = 768, 20000, 50, 8
-RESULT_KEYS = {"id", "content", "source", "tags", "metadata", "score", "similarity",
-               "fts_score", "vector_rank", "keyword_rank", "keyword_mode", "created_at"}
+RESULT_KEYS = {"id", "content", "source", "tags", "similarity", "created_at"}
 QUERY = "zzqx"
 CASES = [("tags filter, limit 10", dict(limit=10, tags=["rare"]), 10),
          ("source filter, limit 10", dict(limit=10, source="rare-source"), 10),
@@ -134,17 +133,13 @@ def check_results(name, data, want, kwargs):
     check(data["count"] == want and len(res) == want, f"{name}: count {data['count']} == {want}")
     check(set(data) == {"query", "count", "results"}, f"{name}: top-level keys unchanged")
     check(all(set(r) == RESULT_KEYS for r in res), f"{name}: result keys unchanged")
-    check(all(r["keyword_mode"] is None for r in res), f"{name}: vector leg only")
+    check(all(r.get("keyword_mode") is None for r in res), f"{name}: vector leg only")
     if "tags" in kwargs:
         check(all("rare" in r["tags"] for r in res), f"{name}: every result has the tag")
     if "source" in kwargs:
         check(all(r["source"] == kwargs["source"] for r in res), f"{name}: every result has the source")
-    ranked = sorted((r for r in res if r["vector_rank"] is not None), key=lambda r: r["vector_rank"])
-    ranks = [r["vector_rank"] for r in ranked]
-    check(len(set(ranks)) == len(ranks) and all(isinstance(x, int) and x > 0 for x in ranks),
-          f"{name}: vector ranks are distinct positive ints")
-    check(all(a["similarity"] >= b["similarity"] for a, b in zip(ranked, ranked[1:])),
-          f"{name}: similarity does not rise with vector rank")
+    check(all(a["similarity"] >= b["similarity"] for a, b in zip(res, res[1:])),
+          f"{name}: results are in similarity order")
 
 
 async def _keep_session(conn):
