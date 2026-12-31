@@ -32,6 +32,9 @@ Phone/browser ──HTTPS───────┘                  ▼
 | `store_memories` | Batch store up to 20 memories in one call. Each is processed concurrently with independent duplicate detection. |
 | `search_memory` | Hybrid semantic + full-text search. Optionally filter by `tags` (all must match) and/or `source`. |
 | `query_memory` | List memories by exact filters (`text`, `tags`, `source`, `memory_type`, `created_after`, `created_before`) with a total count and `offset` paging. For "all decisions since March" or "how many mention X", which a top-k search can't answer. Read-only. Returns the first 300 characters of each memory unless `full: true`. |
+| `get_memory` | Read up to 20 whole memories by id. |
+| `memory_history` | A memory's changes, newest first, including after a delete. Pass `seq` for one event in full. |
+| `restore_memory` | Put a memory back to how it was at an event, or bring back a deleted one under the same id. Re-embeds it and logs a `restore`. |
 | `list_recent` | List the last N memories, optionally filtered by source |
 | `delete_memory` | Remove a memory by UUID |
 | `update_memory` | Update content, tags, metadata, `action_items` or `memory_type` on an existing memory. Re-embeds automatically if content changes. |
@@ -164,7 +167,7 @@ If the backup ever fails to run or complete, no heartbeat arrives and Kuma alert
 
 ## Event history
 
-Every store, update, delete, resolve and unresolve made through a tool or the webhook writes one row to `memory_events`, in the same transaction as the change. Columns: `id`, `seq` (the order), `memory_id`, `at`, `op` (`store`, `update`, `delete`, `resolve` or `unresolve`), `actor`, `before` and `after`. `before` and `after` hold the row without its embedding (id, content, source, tags, metadata, created_at, updated_at, embedding_model). `before` is null for a store and `after` is null for a delete. There is no foreign key to `memories`, so events outlive a delete.
+Every store, update, delete, resolve and unresolve made through a tool or the webhook writes one row to `memory_events`, in the same transaction as the change. Columns: `id`, `seq` (the order), `memory_id`, `at`, `op` (`store`, `update`, `delete`, `resolve`, `unresolve` or `restore`), `actor`, `before` and `after`. `before` and `after` hold the row without its embedding (id, content, source, tags, metadata, created_at, updated_at, embedding_model). `before` is null for a store and `after` is null for a delete. There is no foreign key to `memories`, so events outlive a delete.
 
 `actor` is the name of the API key that made the call: `primary` for `MCP_API_KEY`, or the lowercase `<NAME>` for `MCP_API_KEY_<NAME>`. It never comes from client input. `PRIMARY` and `BACKFILL` cannot be used as scoped key names, and the server refuses to start if one is.
 
@@ -172,7 +175,7 @@ Not logged: SQL run directly against the database (migrations, `backfill_embeddi
 
 The table is append-only: triggers raise on UPDATE, DELETE and TRUNCATE. They guard against accidents and bugs. The database owner, which is the role the server connects as, can still disable them.
 
-There is no tool to read the log yet. Query it directly:
+Read it with `memory_history` and undo a change with `restore_memory`. An existing store needs `migrations/004-restore-op.sql` before a restore can be logged. You can also query the table directly:
 
 ```sql
 SELECT seq, at, op, actor FROM memory_events WHERE memory_id = '<memory-uuid>' ORDER BY seq;
@@ -282,9 +285,10 @@ Two optional variables narrow what a scoped key can do, keyed by the same `<NAME
 
 - With `MCP_KEY_TOOLS_<NAME>` set, the key lists and calls only those tools. Any other call fails before it reaches the database. `/webhook/capture` is refused unless `store_memory` is in the list.
 - A key with `MCP_KEY_TOOLS_<NAME>` does not get `open_action_items` or `query_memory` until it is added to that list.
+- `memory_history` and `restore_memory` show and bring back deleted text, so a scoped key gets them only if `MCP_KEY_TOOLS_<NAME>` lists them. The primary key always has them.
 - `MCP_KEY_TAGS_<NAME>` is merged into every search's `tags` filter (which matches memories carrying all of them), so the key can't see memories outside the tag. It needs `MCP_KEY_TOOLS_<NAME>: search_memory` and nothing else. No other tool filters every read by tag. `open_action_items` takes a `tags` filter but is not in the tag-scoped set, so a tag-limited key can't list it. Stores can't be listed either: their duplicate check and `related_earlier` search the whole table and return previews, which would show memories outside the tag.
 - The server refuses to start if a limit variable matches no `MCP_API_KEY_<NAME>` (names are upper case), or if a tool name isn't registered. A typo can't leave a key with more access than intended.
-- A key with neither variable keeps every tool, as before.
+- A key with neither variable keeps every other tool.
 
 For a search-only key for an agent you don't fully trust, set `MCP_KEY_TOOLS_<NAME>: search_memory`, with a tag if it should see only part of the store. A key without a tag limit can also be given `open_action_items`, which only reads, or `store_memory` to add notes without changing or deleting anything. Its writes carry `source="<name>"`, so they're easy to find and remove, but its store replies can show previews of any memory.
 

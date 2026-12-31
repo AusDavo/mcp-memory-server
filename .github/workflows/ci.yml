@@ -47,6 +47,7 @@ jobs:
       matrix:
         file:
           - test_find_related
+          - test_history
           - test_memory_events
           - test_open_action_items
           - test_query_memory

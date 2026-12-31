@@ -137,6 +137,10 @@ auth_source_override: contextvars.ContextVar[str | None] = contextvars.ContextVa
 
 TAG_SCOPED_TOOLS = {"search_memory"}
 
+# History shows deleted and edited text, and restore brings it back, so a
+# scoped key gets these only when MCP_KEY_TOOLS_<NAME> lists them.
+OPT_IN_TOOLS = {"memory_history", "restore_memory"}
+
 
 def _env_list(name: str) -> list[str]:
     return [v.strip() for v in os.environ.get(name, "").split(",") if v.strip()]
@@ -180,6 +184,14 @@ def _allowed_tools() -> set[str] | None:
     return KEY_TOOL_POLICY.get(source) if source else None
 
 
+def _may_use(name: str) -> bool:
+    """Whether the current request's key may list and call this tool."""
+    allowed = _allowed_tools()
+    if allowed is not None:
+        return name in allowed
+    return auth_source_override.get() is None or name not in OPT_IN_TOOLS
+
+
 def _merge_tags(tags: object, scope: list[str]) -> list[str]:
     tags = _coerce_json_list(tags)
     given = [t for t in tags if isinstance(t, str)] if isinstance(tags, list) else []
@@ -190,18 +202,11 @@ class KeyPolicyMiddleware(Middleware):
     """Applies MCP_KEY_TOOLS_<NAME> and MCP_KEY_TAGS_<NAME> to scoped keys."""
 
     async def on_list_tools(self, context, call_next):
-        tools = await call_next(context)
-        allowed = _allowed_tools()
-        if allowed is None:
-            return tools
-        return [t for t in tools if t.name in allowed]
+        return [t for t in await call_next(context) if _may_use(t.name)]
 
     async def on_call_tool(self, context, call_next):
-        allowed = _allowed_tools()
-        if allowed is None:
-            return await call_next(context)
         name = context.message.name
-        if name not in allowed:
+        if not _may_use(name):
             raise ToolError(f"This key may not call {name}")
         scope = KEY_TAG_SCOPE.get(auth_source_override.get() or "")
         if scope:
@@ -468,6 +473,7 @@ TagList = Annotated[list[str] | None, BeforeValidator(_coerce_json_list)]
 MetaDict = Annotated[dict | None, BeforeValidator(_coerce_json_dict)]
 MemoryList = Annotated[list[dict], BeforeValidator(_coerce_json_list)]
 IntList = Annotated[list[int], BeforeValidator(_coerce_json_list)]
+StrList = Annotated[list[str], BeforeValidator(_coerce_json_list)]
 
 
 # ─── JSON Encoder ────────────────────────────────────────────────────────
@@ -1102,6 +1108,146 @@ async def query_memory(
                 r["content"] = r["content"][:QUERY_PREVIEW_CHARS]
                 r["truncated"] = True
     return json.dumps({"total": total, "count": len(results), "offset": offset, "results": results}, cls=MemoryEncoder)
+
+
+def _uuid(value: str) -> UUID:
+    try:
+        return UUID(value)
+    except (ValueError, AttributeError, TypeError):
+        raise ToolError(f"not a memory id: {value!r} (use the full UUID)") from None
+
+
+@mcp.tool()
+async def get_memory(memory_ids: StrList) -> str:
+    """
+    Read whole memories by id, for example after query_memory cut them short.
+
+    Args:
+        memory_ids: Full UUIDs, up to 20.
+
+    Returns:
+        results in the order asked for, and not_found with any ids that
+        don't exist.
+    """
+    ids = list(dict.fromkeys(_uuid(i) for i in memory_ids))
+    if not 1 <= len(ids) <= 20:
+        raise ToolError("give between 1 and 20 memory ids")
+    db = await get_pool()
+    rows = await db.fetch(
+        "SELECT id, content, source, tags, metadata, created_at, updated_at "
+        "FROM memories WHERE id = ANY($1::uuid[])", ids,
+    )
+    found = {row["id"]: row for row in rows}
+    results = [
+        {**_memory_result(found[i]), "updated_at": found[i]["updated_at"].isoformat(timespec="minutes")}
+        for i in ids if i in found
+    ]
+    return json.dumps(
+        {"count": len(results), "results": results, "not_found": [i for i in ids if i not in found]},
+        cls=MemoryEncoder,
+    )
+
+
+def _changed_fields(before: dict | None, after: dict | None) -> list[str]:
+    before, after = before or {}, after or {}
+    return sorted(k for k in before.keys() | after.keys()
+                  if k not in ("id", "updated_at") and before.get(k) != after.get(k))
+
+
+@mcp.tool()
+async def memory_history(memory_id: str, seq: int | None = None, limit: int = 20) -> str:
+    """
+    Show how a memory changed over time, including after it was deleted.
+
+    Args:
+        memory_id: The full UUID of the memory.
+        seq: Return this one event in full, with the memory before and after it.
+        limit: Maximum number of events, newest first (default 20, max 100).
+
+    Returns:
+        Events with seq (which restore_memory takes), at, op, actor, the fields
+        that changed and the first 200 characters of the text. With seq, that
+        event's full before and after.
+    """
+    mid = _uuid(memory_id)
+    db = await get_pool()
+    if seq is not None:
+        row = await db.fetchrow(
+            "SELECT seq, at, op, actor, before, after FROM memory_events WHERE memory_id = $1 AND seq = $2", mid, seq)
+        if not row:
+            return json.dumps({"status": "not_found", "id": memory_id, "seq": seq})
+        return json.dumps({
+            "id": memory_id, "seq": row["seq"], "at": row["at"], "op": row["op"], "actor": row["actor"],
+            "before": json.loads(row["before"]) if row["before"] else None,
+            "after": json.loads(row["after"]) if row["after"] else None,
+        }, cls=MemoryEncoder)
+
+    total = await db.fetchval("SELECT count(*) FROM memory_events WHERE memory_id = $1", mid)
+    rows = await db.fetch(
+        "SELECT seq, at, op, actor, before, after FROM memory_events WHERE memory_id = $1 "
+        "ORDER BY seq DESC LIMIT $2", mid, max(1, min(limit, 100)))
+    events = []
+    for row in rows:
+        before = json.loads(row["before"]) if row["before"] else None
+        after = json.loads(row["after"]) if row["after"] else None
+        event = {"seq": row["seq"], "at": row["at"].isoformat(timespec="seconds"), "op": row["op"],
+                 "actor": row["actor"], "text": ((after or before).get("content") or "")[:200]}
+        if row["op"] not in ("store", "delete"):
+            event["changed"] = _changed_fields(before, after)
+        events.append(event)
+    return json.dumps({"id": memory_id, "total": total, "events": events}, cls=MemoryEncoder)
+
+
+@mcp.tool()
+async def restore_memory(memory_id: str, seq: int) -> str:
+    """
+    Put a memory back to how it was right after an event, or right before it
+    if the event is a delete. A deleted memory comes back under the same id.
+    The restore is itself logged, so it can be undone the same way.
+
+    Args:
+        memory_id: The full UUID of the memory.
+        seq: The event to restore to, from memory_history.
+
+    Returns:
+        status restored, no_changes or not_found.
+    """
+    mid = _uuid(memory_id)
+    db = await get_pool()
+    event = await db.fetchrow(
+        "SELECT op, before, after FROM memory_events WHERE memory_id = $1 AND seq = $2", mid, seq)
+    if not event:
+        return json.dumps({"status": "not_found", "id": memory_id, "seq": seq})
+    old = json.loads(event["before"] if event["op"] == "delete" else event["after"])
+    if old.get("content") is None:
+        raise ToolError("that event's text was purged, so there is nothing to restore")
+
+    # Embedded before the transaction, so no connection is held meanwhile. The
+    # vector isn't in the log, and the model may have changed since.
+    embedding, truncated = await get_embedding(old["content"], "doc")
+    meta = _embedding_meta(old.get("metadata") or {}, truncated)
+    created = datetime.fromisoformat(old["created_at"]) if old.get("created_at") else None
+
+    async with db.acquire() as conn, conn.transaction():
+        now = await conn.fetchrow(
+            f"SELECT content, source, tags, metadata, {_SNAPSHOT_SQL} AS snap FROM memories WHERE id = $1 FOR UPDATE",
+            mid)
+        if now and (now["content"], now["source"], now["tags"], json.loads(now["metadata"] or "{}")) == (
+                old["content"], old["source"], old["tags"], meta):
+            return json.dumps({"status": "no_changes", "id": memory_id})
+        row = await conn.fetchrow(
+            f"""
+            INSERT INTO memories (id, content, embedding, embedding_model, source, tags, metadata, created_at)
+            VALUES ($1, $2, $3::vector, $4, $5, $6, $7::jsonb, COALESCE($8, now()))
+            ON CONFLICT (id) DO UPDATE SET
+                content = EXCLUDED.content, embedding = EXCLUDED.embedding,
+                embedding_model = EXCLUDED.embedding_model, source = EXCLUDED.source,
+                tags = EXCLUDED.tags, metadata = EXCLUDED.metadata, updated_at = now()
+            RETURNING {_SNAPSHOT_SQL} AS snap
+            """,
+            mid, old["content"], str(embedding), EMBEDDING_MODEL, old["source"], old["tags"], json.dumps(meta), created)
+        await _record_event(conn, mid, "restore", now["snap"] if now else None, row["snap"])
+    return json.dumps({"status": "restored", "id": memory_id, "seq": seq, "content_preview": old["content"][:200]})
 
 
 @mcp.tool()
