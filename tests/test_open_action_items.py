@@ -273,7 +273,7 @@ async def run_cases(mod, pool):
     await wipe(pool)
     ta = await seed(pool, metadata=ai(ITEMS[:1]), tags=["a"], created=3)
     tab = await seed(pool, metadata=ai(ITEMS[:1]), tags=["a", "b"], created=2)
-    tb = await seed(pool, metadata=ai(ITEMS[:1]), tags=["b"], created=1)
+    await seed(pool, metadata=ai(ITEMS[:1]), tags=["b"], created=1)
     got = lambda r: [i["memory_id"] for i in r["items"]]
     check("15 tags=[a]", got(j(await oai(tags=["a"]))) == [ta, tab])
     check("15 tags=[a, b]", got(j(await oai(tags=["a", "b"]))) == [tab])
@@ -281,7 +281,7 @@ async def run_cases(mod, pool):
 
     # 16. Source.
     await wipe(pool)
-    sa = await seed(pool, metadata=ai(ITEMS[:1]), source="test-a", created=2)
+    await seed(pool, metadata=ai(ITEMS[:1]), source="test-a", created=2)
     sb = await seed(pool, metadata=ai(ITEMS[:1]), source="test-b", created=1)
     check("16 source is an exact match", got(j(await oai(source="test-b"))) == [sb])
     r = j(await oai(source="nope"))

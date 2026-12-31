@@ -585,6 +585,7 @@ async def _store_memory_impl(
     forced_source = auth_source_override.get()
     if forced_source is not None:
         source = forced_source
+    source = (source or "").strip().lower() or "manual"
 
     db = await get_pool()
     tags = [t.lower().strip() for t in (tags or [])]
@@ -742,7 +743,9 @@ async def store_memory(
 
     Args:
         content: The text content to remember. Be descriptive — this is what gets searched.
-        source: Where this memory came from (e.g. 'claude-code', 'user', 'meeting').
+        source: The client or tool storing this, as one fixed name (e.g.
+            'claude-code', 'mobile'). Not a session, date or project: use tags
+            or metadata for those. Stored in lower case.
         tags: Optional list of tags for categorical filtering (e.g. ['project-x', 'decision']).
         metadata: Optional JSON metadata (e.g. {'project': 'website-redesign', 'priority': 'high'}).
         force: Skip duplicate detection and store regardless (default False).

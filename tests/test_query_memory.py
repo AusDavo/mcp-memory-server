@@ -95,6 +95,13 @@ async def run(url, mod):
         check(await fails(created_after="last week"), "a bad date is an error")
         check(await fails(memory_type="nope"), "an unknown type is an error")
         check(await fails(order="random"), "an unknown order is an error")
+        async def flat_embedding(*a, **k):
+            return [1.0] + [0.0] * (DIMS - 1), False
+
+        mod.get_embedding = flat_embedding
+        await mod._store_memory_impl("stored", " Claude-Code ", None, None, force=True, action_items=[])
+        check(await days(source="claude-code") == (1, [datetime.now(timezone.utc).day]), "source is trimmed and lower-cased on store")
+
         check("query_memory" not in mod.TAG_SCOPED_TOOLS, "a tag-limited key can't be given the tool")
     finally:
         await pool.close()

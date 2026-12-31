@@ -5,7 +5,8 @@ services:
       # was being offered pg18-trixie — a major Postgres bump needing migration.
       # Pinned to pg17; digest watching still reports rebuilds of that tag.
       - wud.tag.include=^pg17$$
-    container_name: mcp-memory-db
+    # To run a second copy, set CONTAINER_PREFIX as well as -p (see README).
+    container_name: ${CONTAINER_PREFIX:-mcp-memory}-db
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
@@ -22,7 +23,7 @@ services:
 
   server:
     build: .
-    container_name: mcp-memory-server
+    container_name: ${CONTAINER_PREFIX:-mcp-memory}-server
     restart: unless-stopped
     depends_on:
       db:
